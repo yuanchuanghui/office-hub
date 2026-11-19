@@ -1,0 +1,5 @@
+# Copy to Caddyfile and replace the hostname before exposing OfficeHub.
+officehub.example.com {
+  reverse_proxy frontend:80
+  encode gzip
+}

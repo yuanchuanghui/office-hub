@@ -1,0 +1,22 @@
+{
+  "name": "officehub",
+  "version": "1.0.0",
+  "private": true,
+  "overrides": { "exceljs": { "uuid": "^11.1.1" } },
+  "description": "OfficeHub automation workspace with WeCom group bot webhook support",
+  "scripts": {
+    "start": "node backend/server.js",
+    "dev": "node scripts/dev.js",
+    "build": "node scripts/build-frontend.js",
+    "start:frontend": "node frontend/dev-server.js",
+    "test": "node tests/run.cjs",
+    "migrate": "node scripts/migrate-json-to-mysql.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "mysql2": "^3.24.6"
+  }
+}
