@@ -10,7 +10,7 @@ const API_BASE = location.protocol === 'file:' ? 'http://127.0.0.1:8787/api' : '
 const accessParams = new URLSearchParams(location.search);
 const accessToken = accessParams.get('access_token');
 if (accessToken) { try { sessionStorage.setItem('officehubApiToken', accessToken); } catch {} if (history.replaceState) history.replaceState(null, '', location.pathname + location.hash); }
-let state = { channels: [], flows: [], trash: [], runs: [], meetings: [], docs: [], settings: {}, alerts: [], ops: {} };
+let state = { channels: [], channelGroups: [], flowGroups: [], flows: [], trash: [], runs: [], meetings: [], docs: [], tables: [], inspections: [], inspectionRuns: [], settings: {}, alerts: [], ops: {} };
 let currentPage = 'overview';
 let flowFilter = 'all';
 let step = 1;
@@ -25,6 +25,7 @@ function say(message) { toast.textContent = message; toast.classList.add('show')
 async function api(url, options = {}) {
   const headers = { ...(options.headers || {}) };
   if (options.body !== undefined) headers['content-type'] = 'application/json';
+  try { const workspaceId=localStorage.getItem('officehubWorkspaceId'); if(workspaceId)headers['x-officehub-workspace']=workspaceId; } catch {}
   try { const token = sessionStorage.getItem('officehubApiToken'); if (token) headers['x-officehub-key'] = token; } catch {}
   const response = await fetch(API_BASE + url, { ...options, headers, mode: location.protocol === 'file:' ? 'cors' : 'same-origin', cache: 'no-store' });
   const data = await response.json();
@@ -33,10 +34,10 @@ async function api(url, options = {}) {
 }
 function connectionError(message) { $('#connection-banner').hidden = false; $('#connection-message').textContent = message; }
 function connectionOk() { $('#connection-banner').hidden = true; }
-async function refresh() { try { state = await api('/state'); connectionOk(); } catch (error) { connectionError(`无法连接后端：${error.message}`); return; } if(!modal.classList.contains('show')&&!channelModal.classList.contains('show')&&!page.querySelector('input:focus,textarea:focus,select:focus')&&!page.querySelector('.form-card:not([hidden])')) { try { render(); } catch(e) { console.error('页面渲染失败',e); say('页面渲染异常：'+e.message); } } }
+async function refresh() { try { state = await api('/state'); if(typeof currentUser!=='undefined'&&currentUser)currentUser.workspaceRole=state.workspaceRole;document.body.dataset.workspaceCreate=String(state.workspacePermissions?.create!==false);document.body.dataset.workspaceEdit=String(state.workspacePermissions?.edit!==false);connectionOk(); } catch (error) { connectionError(`无法连接后端：${error.message}`); return; } if(!modal.classList.contains('show')&&!channelModal.classList.contains('show')&&!page.querySelector('input:focus,textarea:focus,select:focus')&&!page.querySelector('.form-card:not([hidden])')) { try { render(); } catch(e) { console.error('页面渲染失败',e); say('页面渲染异常：'+e.message); } } }
 function setText(selector, value) { const element = $(selector); if (element) element.innerHTML = value; }
-function setNav(name) { currentPage = name; const labels = { overview:'工作台', automations:'自动化中心', channels:'沟通渠道', runs:'运行记录', meetings:'会议与待办', knowledge:'知识与文件', settings:'设置' }; $('#crumb').textContent = labels[name] || '工作台'; $$('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.page === name)); render(); }
-function render() { if (currentPage === 'overview') renderHome(); else if (currentPage === 'automations') renderAutomations(); else if (currentPage === 'channels') renderChannels(); else if (currentPage === 'runs') renderRuns(); else if (currentPage === 'meetings') renderMeetings(); else if (currentPage === 'knowledge') renderKnowledge(); else renderSettings(); }
+function setNav(name) { currentPage = name; const labels = { overview:'工作台', automations:'自动化中心', inspections:'表格巡检', channels:'沟通渠道', runs:'运行记录', meetings:'会议与待办', knowledge:'知识与文件', settings:'设置' }; $('#crumb').textContent = labels[name] || '工作台'; $$('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.page === name)); render(); }
+function render() { if (currentPage.startsWith('archive-')) renderArchivePage(); else if (currentPage === 'overview') renderHome(); else if (currentPage === 'automations') renderAutomations(); else if (currentPage === 'inspections') renderInspections(); else if (currentPage === 'channels') renderChannels(); else if (currentPage === 'runs') renderRuns(); else if (currentPage === 'meetings') renderMeetings(); else if (currentPage === 'knowledge') renderKnowledge(); else renderSettings(); }
 
 function flowRow(flow) {
   const icon = flow.trigger === 'schedule' ? '◷' : flow.trigger === 'event' ? '⌁' : '⚡';
@@ -57,21 +58,51 @@ function renderHome() {
   setText('#stat-channels', String(state.channels.length).padStart(2, '0') + ' <small>个</small>');
   bindPageActions();
 }
+function flowSections() {
+  const groups = state.flowGroups || [];
+  const known = new Set(groups.map(group => group.id));
+  const sortFlows = flows => flows.slice().sort((a, b) => {
+    const ao = Number.isFinite(Number(a.sortOrder)) ? Number(a.sortOrder) : Number.MAX_SAFE_INTEGER;
+    const bo = Number.isFinite(Number(b.sortOrder)) ? Number(b.sortOrder) : Number.MAX_SAFE_INTEGER;
+    return ao - bo || String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+  });
+  return [...groups.map(group => ({ group, flows: sortFlows(state.flows.filter(flow => flow.groupId === group.id)) })), { group: { id: 'ungrouped', name: '未分组', color: '#98a5b9' }, flows: sortFlows(state.flows.filter(flow => !flow.groupId || !known.has(flow.groupId))) }].filter(section => section.flows.length || section.group.id === 'ungrouped');
+}
 function renderAutomations() {
   hideMessagePopover();
   if(flowFilter==='trash'){renderRecycleBin();return;}
-  page.innerHTML = pageHeader('AUTOMATION CENTER', '自动化中心', '创建流程、设置触发器并通过企业微信群机器人执行通知。', '<button class="primary-button" data-open-create>＋ 创建自动化</button>') + `<div class="module-toolbar"><span class="filter-pill active">全部 ${state.flows.length}</span><span class="filter-pill">已启用 ${state.flows.filter(f => f.enabled).length}</span><span class="filter-pill">定时 ${state.flows.filter(f => f.trigger === 'schedule').length}</span><span class="filter-pill">事件 ${state.flows.filter(f => f.trigger === 'event').length}</span></div><section class="module-card"><div class="table-head"><span>流程</span><span>触发方式</span><span>发送渠道</span><span>状态</span><span>操作</span></div>${state.flows.map(flow => `<div class="table-row"><div><b>${h(flow.name)}</b><small>${h(flow.message || '')}</small></div><span>${h(flow.triggerLabel)}</span><span>${h(flow.channelName)}</span><span class="status-text ${flow.enabled ? 'good' : ''}">${flow.enabled ? '运行中' : '已暂停'}</span><div class="row-actions">${flow.trigger === 'manual' ? `<button data-run="${flow.id}">运行</button>` : flow.trigger === 'event' ? `<button class="event-copy" data-event="${flow.id}">复制地址</button>` : ''}<button data-toggle="${flow.id}">${flow.enabled ? '暂停' : '启用'}</button><button data-delete-flow="${flow.id}">删除</button></div></div>`).join('') || '<div class="module-empty">还没有自动化流程。</div>'}</section>`;
-  page.querySelectorAll('.table-row').forEach((row,index)=>{
-    const f=state.flows[index];
+  const sections = flowSections();
+  const groupOptions = (state.flowGroups || []).map(group => `<option value="${h(group.id)}">${h(group.name)}</option>`).join('');
+  page.innerHTML = pageHeader('AUTOMATION CENTER', '自动化中心', '按分组管理自动化任务；拖动任务卡片即可调整组内顺序，也可以拖到其他分组。', '<div class="header-actions"><button class="secondary-button" id="manage-flow-groups">＋ 管理分组</button><button class="primary-button" data-open-create>＋ 创建自动化</button></div>') + `<div class="module-toolbar"><span class="filter-pill active">全部 ${state.flows.length}</span><span class="filter-pill">已启用 ${state.flows.filter(f => f.enabled).length}</span><span class="filter-pill">定时 ${state.flows.filter(f => f.trigger === 'schedule').length}</span><span class="filter-pill">事件 ${state.flows.filter(f => f.trigger === 'event').length}</span><label class="flow-group-filter">分组<select id="flow-group-filter"><option value="all">全部分组</option>${groupOptions}<option value="ungrouped">未分组</option></select></label></div><div class="automation-group-sections">${sections.map(section => `<section class="automation-group-section" data-flow-group-section="${h(section.group.id)}"><div class="automation-group-heading"><span class="group-dot" style="background:${h(section.group.color)}"></span><h3>${h(section.group.name)}</h3><small>${section.flows.length} 个任务 · 可拖动排序</small></div><section class="module-card"><div class="table-head"><span>流程</span><span>触发方式</span><span>发送渠道</span><span>状态</span><span>操作</span></div>${section.flows.map(flow => `<div class="table-row automation-sortable" draggable="true" data-flow-id="${h(flow.id)}"><div class="flow-row-title"><span class="drag-handle" title="拖动调整顺序" aria-label="拖动调整顺序">⠿</span><div><b>${h(flow.name)}</b><small>${h(renderedFlowMessage(flow,flow.trigger === 'schedule' && flow.nextRunAt ? new Date(flow.nextRunAt) : new Date()))}</small></div></div><span>${h(flow.triggerLabel)}</span><span>${h(flow.channelName)}</span><span class="status-text ${flow.enabled ? 'good' : ''}">${flow.enabled ? '运行中' : '已暂停'}</span><div class="row-actions"><button type="button" data-move-flow="${h(flow.id)}">分组</button>${flow.trigger === 'manual' ? `<button data-run="${flow.id}">运行</button>` : flow.trigger === 'event' ? `<button class="event-copy" data-event="${flow.id}">复制地址</button>` : ''}<button data-toggle="${flow.id}">${flow.enabled ? '暂停' : '启用'}</button><button data-delete-flow="${flow.id}">删除</button></div></div>`).join('') || '<div class="module-empty">这个分组还没有任务，可将任务拖到这里。</div>'}</section></section>`).join('')}</div>`;
+  page.querySelectorAll('.table-row[data-flow-id]').forEach(row=>{
+    const f=state.flows.find(flow=>flow.id===row.dataset.flowId);
+    if(!f)return;
     attachMessagePreview(row.querySelector('small'),f);
     row.hidden=flowFilter==='enabled'?!f.enabled:flowFilter==='schedule'?f.trigger!=='schedule':flowFilter==='event'?f.trigger!=='event':false;
     const controls=row.querySelector('.row-actions');
     const edit=document.createElement('button');edit.textContent='编辑';edit.onclick=()=>editFlow(f);controls.prepend(edit);
-    if(f.trigger==='schedule'){const summary=document.createElement('small');summary.textContent=scheduleSummary(f);row.firstElementChild.append(summary);}
+    if(f.trigger==='schedule'){const summary=document.createElement('small');summary.className='flow-schedule-summary';summary.textContent=scheduleSummary(f)+(f.enabled&&f.nextRunAt?' · 下次 '+formatFlowDate(f.nextRunAt):'');row.querySelector('.flow-row-title>div').append(summary);}
     if(f.trigger!=='manual'){const run=document.createElement('button');run.textContent='立即运行';run.dataset.run=f.id;controls.append(run);}
+  });
+  let draggedFlowId=null;
+  const clearDragState=()=>{page.querySelectorAll('.drag-over,.dragging').forEach(element=>element.classList.remove('drag-over','dragging'));draggedFlowId=null;};
+  const persistDrop=async(targetGroupId,beforeId=null)=>{if(!draggedFlowId)return;const source=draggedFlowId;clearDragState();try{await api(`/flows/${source}/order`,{method:'POST',body:JSON.stringify({groupId:targetGroupId,beforeId})});await refresh();say('自动化顺序已保存');}catch(error){say(error.message);}};
+  page.querySelectorAll('.automation-sortable').forEach(row=>{
+    row.addEventListener('dragstart',event=>{draggedFlowId=row.dataset.flowId;row.classList.add('dragging');event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',row.dataset.flowId);});
+    row.addEventListener('dragend',clearDragState);
+    row.addEventListener('dragover',event=>{event.preventDefault();if(row.dataset.flowId!==draggedFlowId)row.classList.add('drag-over');});
+    row.addEventListener('dragleave',()=>row.classList.remove('drag-over'));
+    row.addEventListener('drop',event=>{event.preventDefault();event.stopPropagation();if(row.dataset.flowId===draggedFlowId)return clearDragState();persistDrop(row.closest('[data-flow-group-section]').dataset.flowGroupSection==='ungrouped'?null:row.closest('[data-flow-group-section]').dataset.flowGroupSection,row.dataset.flowId);});
+  });
+  page.querySelectorAll('[data-flow-group-section]').forEach(section=>{
+    section.addEventListener('dragover',event=>{if(event.target.closest('.automation-sortable'))return;event.preventDefault();section.classList.add('drag-over');});
+    section.addEventListener('dragleave',event=>{if(!section.contains(event.relatedTarget))section.classList.remove('drag-over');});
+    section.addEventListener('drop',event=>{if(event.target.closest('.automation-sortable'))return;event.preventDefault();event.stopPropagation();persistDrop(section.dataset.flowGroupSection==='ungrouped'?null:section.dataset.flowGroupSection);});
   });
   page.querySelectorAll('.filter-pill').forEach((pill,i)=>{const filter=['all','enabled','schedule','event'][i];pill.classList.toggle('active',filter===flowFilter);pill.tabIndex=0;pill.setAttribute('role','button');pill.onclick=()=>{flowFilter=filter;renderAutomations()};pill.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();pill.click()}};});
   const bin=document.createElement('button');bin.type='button';bin.className='filter-pill recycle-tab';bin.textContent='回收站 '+(state.trash||[]).length;bin.onclick=()=>{flowFilter='trash';renderAutomations()};page.querySelector('.module-toolbar').append(bin);
+  $('#flow-group-filter').onchange=e=>page.querySelectorAll('[data-flow-group-section]').forEach(section=>{section.hidden=e.target.value!=='all'&&section.dataset.flowGroupSection!==e.target.value;});
+  $('#manage-flow-groups').onclick=flowGroupManager;
   bindPageActions();
 }
 function renderRecycleBin(){
@@ -83,6 +114,20 @@ function renderRecycleBin(){
 }
 let messagePopover=null,messageAnchor=null,popoverTimer;
 function hideMessagePopover(){clearTimeout(popoverTimer);if(messagePopover)messagePopover.hidden=true;if(messageAnchor)messageAnchor.setAttribute('aria-expanded','false');messageAnchor=null;}
+function formatFlowDate(value){const date=new Date(value);return Number.isNaN(date.getTime())?'待计算':new Intl.DateTimeFormat('zh-CN',{timeZone:state.settings?.timezone||'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(date);}
+function renderedFlowMessage(flow,instant=new Date()){
+  try{
+    const tz=state.settings?.timezone||'Asia/Shanghai',known=OfficeHubMessage.context(instant,tz),sample=Object.create(null);
+    for(const match of String(flow.message||'').matchAll(/\{\{\s*([^{}]+?)\s*\}\}/gu)){
+      const key=match[1];if(Object.hasOwn(known,key)||key==='数字'||key==='counter')continue;
+      const parts=key.split('.');if(parts.some(part=>!part||['__proto__','prototype','constructor'].includes(part)))continue;
+      let target=sample;for(const part of parts.slice(0,-1)){if(!Object.hasOwn(target,part))target[part]=Object.create(null);target=target[part];}
+      target[parts.at(-1)]='〔'+key+'：等待数据〕';
+    }
+    return OfficeHubMessage.render(flow,sample,instant,tz).content;
+  }
+  catch{return flow.message||'（未填写消息）';}
+}
 function attachMessagePreview(element,flow){
   if(!element)return;element.classList.add('message-snippet');element.tabIndex=0;element.setAttribute('role','button');element.setAttribute('aria-label','查看完整消息：'+flow.name);element.setAttribute('aria-expanded','false');
   const show=()=>{
@@ -90,7 +135,7 @@ function attachMessagePreview(element,flow){
     if(!messagePopover){messagePopover=document.createElement('aside');messagePopover.id='full-message-popover';messagePopover.className='full-message-popover';messagePopover.setAttribute('role','tooltip');messagePopover.hidden=true;document.body.append(messagePopover);messagePopover.onmouseenter=()=>clearTimeout(popoverTimer);messagePopover.onmouseleave=()=>{popoverTimer=setTimeout(hideMessagePopover,160)};}
     if(messageAnchor&&messageAnchor!==element)messageAnchor.setAttribute('aria-expanded','false');
     messageAnchor=element;element.setAttribute('aria-expanded','true');element.setAttribute('aria-describedby',messagePopover.id);
-    messagePopover.replaceChildren();const title=document.createElement('strong');title.textContent=flow.name+' · 完整消息';const content=document.createElement('div');content.className='full-message-content';content.textContent=flow.message||'（空消息）';const hint=document.createElement('small');hint.textContent='显示原始消息模板；时间与问候语变量在发送时替换。';messagePopover.append(title,content,hint);messagePopover.hidden=false;
+    messagePopover.replaceChildren();const title=document.createElement('strong');title.textContent=flow.name;const plan=document.createElement('div');plan.className='full-message-plan';plan.textContent=flow.trigger==='schedule'?'发送计划：'+scheduleSummary(flow)+(flow.enabled&&flow.nextRunAt?'\n下次执行：'+formatFlowDate(flow.nextRunAt):'\n当前已暂停'):flow.trigger==='event'?'事件触发：收到外部请求后发送':'手动触发：点击运行时发送';const label=document.createElement('small');label.className='full-message-label';label.textContent='消息预览 · 时间变量按预览时刻计算';const content=document.createElement('div');content.className='full-message-content';content.textContent=renderedFlowMessage(flow,flow.trigger==='schedule'&&flow.nextRunAt?new Date(flow.nextRunAt):new Date());const hint=document.createElement('small');hint.textContent=flow.trigger==='event'?'外部事件字段会在实际请求到达后填入；上方显示当前可预览的内容。':'实际发送时会按执行时间更新日期、时段和问候语。';messagePopover.append(title,plan,label,content,hint);messagePopover.hidden=false;
     const rect=element.getBoundingClientRect(),width=Math.min(520,window.innerWidth-32);messagePopover.style.width=width+'px';messagePopover.style.left=Math.max(16,Math.min(rect.left,window.innerWidth-width-16))+'px';const height=messagePopover.getBoundingClientRect().height;messagePopover.style.top=Math.max(12,rect.bottom+height+12<window.innerHeight?rect.bottom+8:rect.top-height-8)+'px';
   };
   element.onmouseenter=show;element.onmouseleave=()=>{popoverTimer=setTimeout(hideMessagePopover,160)};element.onfocus=show;element.onblur=hideMessagePopover;element.onclick=show;element.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();show()}if(e.key==='Escape')hideMessagePopover()};
@@ -100,12 +145,16 @@ window.addEventListener('resize',hideMessagePopover);
 document.addEventListener('scroll',e=>{if(!messagePopover?.contains(e.target))hideMessagePopover()},true);
 document.addEventListener('click',e=>{if(messageAnchor&&!messageAnchor.contains(e.target)&&!messagePopover.contains(e.target))hideMessagePopover()});
 function renderChannels() {
-  page.innerHTML = pageHeader('OFFICIAL CONNECTIONS', '沟通渠道', '管理企业微信官方群机器人 Webhook，作为自动化流程的发送出口。', '<button class="primary-button" id="add-channel">＋ 添加机器人</button>') + `<section class="channel-manage-grid">${state.channels.map(channel => `<article class="module-card connection-card"><div class="connection-title"><div class="channel-logo wecom-logo"><span>●</span><i>●</i></div><div><h3>${h(channel.name)}</h3><span class="status-text good">● 已连接</span></div></div><div class="masked-webhook">${h(channel.webhookMask)}</div><p>企业微信群机器人 · 官方 Webhook · 密钥已加密保存</p><div class="card-actions"><button data-remove="${channel.id}">移除连接</button><button class="outline-action" data-copy="${channel.webhookMask}">复制掩码</button></div></article>`).join('') || '<div class="module-empty">还没有连接渠道，请添加一个企业微信群机器人。</div>'}</section><section class="module-card channel-guide"><div class="section-kicker">HOW TO CONNECT</div><h3>三步连接企业微信群机器人</h3><div class="guide-steps"><span><i>1</i>在企业微信群中添加群机器人</span><span><i>2</i>复制官方 Webhook 地址</span><span><i>3</i>粘贴到 OfficeHub 并保存</span></div></section>`;
-  page.querySelectorAll('.connection-card').forEach((card,index)=>{
-    const c=state.channels[index];const badge=card.querySelector('.status-text');badge.textContent=c.status==='verified'?'● 已验证':c.status==='error'?'● 复测失败':'● 待验证';badge.classList.toggle('good',c.status==='verified');
+  const groups=state.channelGroups||[], groupIds=new Set(groups.map(g=>g.id));
+  const sections=[...groups.map(g=>({group:g,items:state.channels.filter(c=>c.groupId===g.id)})),{group:{id:'ungrouped',name:'未分组',color:'#98a5b9'},items:state.channels.filter(c=>!c.groupId||!groupIds.has(c.groupId))}].filter(section=>section.items.length||section.group.id==='ungrouped');
+  const cards=section=>section.items.map(channel => `<article class="module-card connection-card" data-channel-id="${h(channel.id)}"><div class="connection-title"><div class="channel-logo wecom-logo"><span>●</span><i>●</i></div><div><h3>${h(channel.name)}</h3><span class="status-text good">● 已连接</span></div></div><div class="masked-webhook">${h(channel.webhookMask)}</div><p>${channel.provider==='feishu'?'飞书群机器人':'企业微信群机器人'} · 官方 Webhook · 密钥已加密保存</p><div class="card-actions"><button data-remove="${channel.id}">移除连接</button><button class="outline-action" data-copy="${channel.webhookMask}">复制掩码</button></div></article>`).join('');
+  page.innerHTML = pageHeader('OFFICIAL CONNECTIONS', '沟通渠道', '按分组管理企业微信、飞书等官方机器人连接；同一个机器人可以被多个自动化任务复用。', '<button class="secondary-button" id="add-channel-group">＋ 管理分组</button><button class="primary-button" id="add-channel">＋ 添加机器人</button>') + `<div class="channel-group-toolbar"><label>当前分组<select id="channel-group-filter"><option value="all">全部分组</option>${groups.map(g=>`<option value="${h(g.id)}">${h(g.name)}</option>`).join('')}<option value="ungrouped">未分组</option></select></label><span>${state.channels.length} 个机器人 · ${groups.length} 个分组</span></div><div class="channel-group-sections">${sections.map(section=>`<section class="channel-group-section" data-group-section="${h(section.group.id)}"><div class="channel-group-heading"><span class="group-dot" style="background:${h(section.group.color)}"></span><h3>${h(section.group.name)}</h3><small>${section.items.length} 个连接</small></div><div class="channel-manage-grid">${cards(section)}</div></section>`).join('')||'<div class="module-empty">还没有连接渠道，请添加一个企业微信或飞书机器人。</div>'}</div><section class="module-card channel-guide"><div class="section-kicker">HOW TO CONNECT</div><h3>官方机器人连接</h3><div class="guide-steps"><span><i>1</i>在官方群中添加机器人</span><span><i>2</i>复制 Webhook 地址</span><span><i>3</i>测试成功后保存并归入分组</span></div></section>`;
+  page.querySelectorAll('.connection-card').forEach(card=>{
+    const c=state.channels.find(item=>item.id===card.dataset.channelId);const badge=card.querySelector('.status-text');badge.textContent=c.status==='verified'?'● 已验证':c.status==='error'?'● 复测失败':'● 待验证';badge.classList.toggle('good',c.status==='verified');
     const info=document.createElement('p');info.textContent=c.verifiedAt?'最近验证：'+new Date(c.verifiedAt).toLocaleString('zh-CN'):'尚无验证记录';card.append(info);
     const btn=document.createElement('button');btn.textContent='发送测试消息';btn.onclick=async()=>{btn.disabled=true;try{const r=await api('/channels/'+c.id+'/test',{method:'POST',body:'{}'});say(r.message)}catch(e){say(e.message)}finally{btn.disabled=false;await refresh()}};card.querySelector('.card-actions').append(btn);
   });
+  $('#channel-group-filter').onchange=e=>page.querySelectorAll('[data-group-section]').forEach(section=>{section.hidden=e.target.value!=='all'&&section.dataset.groupSection!==e.target.value;});
   bindPageActions();
 }
 function renderRuns() { page.innerHTML = pageHeader('EXECUTION LOG', '运行记录', '查看手动运行、定时任务和事件 Webhook 的真实发送结果。', '<button class="secondary-button" id="refresh-runs">刷新记录</button>') + `<section class="module-card"><div class="table-head run-head"><span>流程</span><span>渠道</span><span>触发方式</span><span>时间</span><span>结果</span></div>${state.runs.map(run => `<div class="table-row run-row"><div><b>${h(run.name)}</b><small>${h(run.error || run.result || '')}</small></div><span>${h(run.channel)}</span><span>${h(triggerName(run.trigger))}</span><span>${h(new Date(run.startedAt).toLocaleString('zh-CN'))}</span><span class="status-text ${run.success ? 'good' : 'bad'}">${run.success ? '成功' : '失败'}</span></div>`).join('') || '<div class="module-empty">还没有运行记录。</div>'}</section>`; bindPageActions(); }
@@ -119,6 +168,8 @@ function bindPageActions() {
   $$('[data-open-create]').forEach(button => button.onclick = openWizard);
   $$('[data-nav]').forEach(button => button.onclick = () => setNav(button.dataset.nav));
   $$('[data-run]').forEach(button => button.onclick = async () => { try { const result = await api(`/flows/${button.dataset.run}/run`, { method:'POST', body:'{}' }); say(result.success ? '官方接口已接受消息' : (result.status==='unknown'?'结果待确认：':'发送失败：') + result.error); refresh(); } catch (e) { say(e.message); } });
+  $$('[data-order-flow]').forEach(button => button.onclick = async () => { if(button.disabled)return; button.disabled=true; try { await api(`/flows/${button.dataset.orderFlow}/order`, { method:'POST', body:JSON.stringify({direction:button.dataset.orderDirection}) }); await refresh(); say('自动化顺序已更新'); } catch (e) { say(e.message); button.disabled=false; } });
+  $$('[data-move-flow]').forEach(button => button.onclick = () => { const flow=state.flows.find(item=>item.id===button.dataset.moveFlow); if(flow&&typeof moveFlowToGroup==='function')moveFlowToGroup(flow); });
   $$('[data-toggle]').forEach(button => button.onclick = async () => { try { await api(`/flows/${button.dataset.toggle}/toggle`, { method:'POST', body:'{}' }); refresh(); } catch (e) { say(e.message); } });
   $$('[data-delete-flow]').forEach(button => button.onclick = async () => { if (!confirm('移入回收站？任务将停止执行，30 天内可以恢复，到期后自动清理。'))return;button.disabled=true;try{await api(`/flows/${button.dataset.deleteFlow}`, { method:'DELETE' });await refresh();say('已移入回收站，30 天内可恢复');}catch(e){say(e.message);button.disabled=false} });
   $$('[data-remove]').forEach(button => button.onclick = async () => { if (confirm('移除这个机器人连接？')) { await api(`/channels/${button.dataset.remove}`, { method:'DELETE' }); refresh(); } });
@@ -139,9 +190,9 @@ async function saveMeeting() { try { await api('/meetings', { method:'POST', bod
 async function saveDoc() { try { await api('/docs', { method:'POST', body:JSON.stringify({ title:$('#doc-title').value, type:$('#doc-type').value }) }); say('资料已保存'); refresh(); } catch (e) { say(e.message); } }
 async function saveSettings() { try { await api('/settings', { method:'POST', body:JSON.stringify({ company:$('#setting-company').value, timezone:$('#setting-timezone').value }) }); say('设置已保存'); refresh(); } catch (e) { say(e.message); } }
 
-function openWizard() { step = 1; draft = { trigger:'manual', format:'text',times:['09:00'],days:[1] }; modal.classList.add('show'); wizard(); }
-function editFlow(flow) {draft=JSON.parse(JSON.stringify(flow));draft.times=[...(flow.times||[flow.time||'09:00'])];draft.days=[...(flow.days||[Number(flow.day??1)])];step=1;modal.classList.add('show');wizard()}
-function saveFields() { if ($('#flow-name')) draft.name = $('#flow-name').value; if ($('#flow-channel')) draft.channelId = $('#flow-channel').value; if ($('#flow-message')) draft.message = $('#flow-message').value; if($('#schedule-config')){draft.frequency=$('#freq').value;draft.times=$$('[data-schedule-time]').map(e=>e.value);draft.time=draft.times[0];draft.days=$$('[data-weekday]:checked').map(e=>Number(e.value));draft.day=String(draft.days[0]??1);} }
+function openWizard() { step = 1; draft = { trigger:'manual', format:'text', groupId:null,times:['09:00'],days:[1] }; modal.classList.add('show'); wizard(); }
+function editFlow(flow) {draft=JSON.parse(JSON.stringify(flow));draft.times=[...(flow.times||[flow.time||'09:00'])];draft.days=[...(flow.days||[Number(flow.day??1)])];step=2;modal.classList.add('show');wizard()}
+function saveFields() { if ($('#flow-name')) draft.name = $('#flow-name').value; if ($('#flow-group')) draft.groupId = $('#flow-group').value || null; if ($('#flow-channel')) draft.channelId = $('#flow-channel').value; if ($('#flow-message')) draft.message = $('#flow-message').value; if($('#schedule-config')){draft.frequency=$('#freq').value;draft.times=$$('[data-schedule-time]').map(e=>e.value);draft.time=draft.times[0];draft.days=$$('[data-weekday]:checked').map(e=>Number(e.value));draft.day=String(draft.days[0]??1);} }
 function saveMessageOptions(){if($('#greeting-mode'))draft.greeting=$('#greeting-mode').value;if($('#mention-mode'))draft.mentionMode=$('#mention-mode').value;if($('#mention-targets'))draft.mentionTargets=$('#mention-targets').value;if($('#preview-clock'))draft.previewClock=$('#preview-clock').value;}
 function mentionDescription(){const mode=draft.mentionMode||'none';return mode==='all'?'@所有群成员':mode==='userid'?'@成员账号：'+(Array.isArray(draft.mentionTargets)?draft.mentionTargets.join('、'):draft.mentionTargets||'未填写'):mode==='mobile'?'@手机号：'+(Array.isArray(draft.mentionTargets)?draft.mentionTargets.join('、'):draft.mentionTargets||'未填写'):'不提醒群成员'}
 function updateMessagePreview(){
@@ -149,18 +200,18 @@ function updateMessagePreview(){
  saveMessageOptions();draft.message=$('#flow-message').value;
  const tz=state.settings.timezone||'Asia/Shanghai';let now=new Date();
  now=OfficeHubMessage.previewInstant($('#preview-clock')?.value||'now',now,tz);
- try{const rendered=OfficeHubMessage.render(draft,{},now,tz);$('#preview').textContent=rendered.content;$('#preview-mentions').textContent=mentionDescription();$('#preview-meta').textContent='时区：'+tz+' · 测试使用所选时段；正式任务按执行时刻计算。固定问候不随时段改变。';}catch(e){$('#preview').textContent=draft.message;$('#preview-meta').textContent=e.message;$('#preview-mentions').textContent=mentionDescription();}
+ try{const rendered=OfficeHubMessage.render(draft,{},now,tz);$('#preview').textContent=rendered.content;$('#preview-mentions').textContent=mentionDescription();$('#preview-meta').textContent='时区：'+tz+' · 时间段：'+rendered.variables['时间段']+' · 测试使用所选时段；正式任务按执行时刻计算。固定问候不随时段改变。';}catch(e){$('#preview').textContent=draft.message;$('#preview-meta').textContent=e.message;$('#preview-mentions').textContent=mentionDescription();}
 }
 function installMessageEditor(){
- if(!draft.message||draft.message==='早上好，今天的工作提醒已更新。'){draft.message='{{问候语}}，今天的工作提醒已更新。';$('#flow-message').value=draft.message;}
- const panel=document.createElement('section');panel.className='message-personalization';panel.innerHTML=`<h3>时间与问候</h3><div class="variable-buttons">${['当前时间','当前日期','当前时刻','星期','问候语'].map(v=>`<button type="button" class="secondary-button" data-insert-variable="${v}">＋ ${v}</button>`).join('')}</div><label class="field-label">问候方式<select id="greeting-mode"><option value="none">不自动添加</option><option value="auto">按时间自动判断</option><option value="morning">早上好</option><option value="noon">中午好</option><option value="evening">晚上好</option></select></label><p class="message-help">自动模式：00:00–10:59 早上好，11:00–17:59 中午好，18:00–23:59 晚上好。默认加在消息开头；插入 {{问候语}} 后可自行决定位置。</p><label class="field-label">@群成员<select id="mention-mode"><option value="none">不提醒</option><option value="userid">指定成员账号（userID）</option><option value="mobile">指定手机号</option><option value="all">所有群成员</option></select></label><label id="mention-targets-label" class="field-label">成员账号或手机号（多个用逗号分隔）<input id="mention-targets" autocomplete="off" placeholder="例如 zhangsan, lisi 或群成员手机号"></label><p class="message-help">@提醒使用文本格式。请填写成员在企业微信中的账号或手机号，普通昵称不能作为账号；本连接不能获取群成员名单。</p>`;
+ if(!draft.id&&(!draft.message||draft.message==='早上好，今天的工作提醒已更新。')){draft.message='{{问候语}}，今天的工作提醒已更新。';$('#flow-message').value=draft.message;}
+ const panel=document.createElement('section');panel.className='message-personalization';panel.innerHTML=`<h3>时间与问候</h3><div class="variable-buttons">${['当前时间','当前日期','当前时刻','星期','时间段','问候语'].map(v=>`<button type="button" class="secondary-button" data-insert-variable="${v}">＋ ${v}</button>`).join('')}</div><label class="field-label">问候方式<select id="greeting-mode"><option value="none">不自动添加</option><option value="auto">按时间自动判断</option>${OfficeHubMessage.periods.map(p=>`<option value="${p.key}">固定${p.greeting}</option>`).join('')}</select></label><p class="message-help">自动模式：凌晨00:00–05:00、早上05:00–08:00、上午08:00–11:00、中午11:00–13:00、下午13:00–17:00、傍晚17:00–19:00、晚上19:00至次日00:00。整点归入后一时段，按工作空间时区判断。{{时间段}}输出“下午”等名称，{{问候语}}输出“下午好”等问候；固定问候保持所选内容。</p><label class="field-label">@群成员<select id="mention-mode"><option value="none">不提醒</option><option value="userid">指定成员账号（userID）</option><option value="mobile">指定手机号</option><option value="all">所有群成员</option></select></label><label id="mention-targets-label" class="field-label">成员账号或手机号（多个用逗号分隔）<input id="mention-targets" autocomplete="off" placeholder="例如 zhangsan, lisi 或群成员手机号"></label><p class="message-help">@提醒使用文本格式。请填写成员在企业微信中的账号或手机号，普通昵称不能作为账号；本连接不能获取群成员名单。</p>`;
  root.querySelector('.format-switch').after(panel);$('#greeting-mode').value=draft.greeting||'none';$('#mention-mode').value=draft.mentionMode||'none';$('#mention-targets').value=Array.isArray(draft.mentionTargets)?draft.mentionTargets.join(', '):draft.mentionTargets||'';
  const visibility=()=>{$('#mention-targets-label').hidden=!['userid','mobile'].includes($('#mention-mode').value);};visibility();
  $('#greeting-mode').onchange=updateMessagePreview;
  $('#mention-mode').onchange=()=>{saveFields();saveMessageOptions();if(draft.mentionMode!=='none'&&draft.format!=='text'){draft.format='text';say('@提醒已切换为文本消息');wizard();return}visibility();updateMessagePreview();};
  $('#mention-targets').oninput=updateMessagePreview;
  $$('[data-insert-variable]').forEach(b=>b.onclick=()=>{const input=$('#flow-message');input.focus();input.setRangeText('{{'+b.dataset.insertVariable+'}}',input.selectionStart,input.selectionEnd,'end');updateMessagePreview()});
- const clock=document.createElement('label');clock.className='field-label';clock.innerHTML='预览／测试时段（仅测试使用，不修改正式计划）<select id="preview-clock"><option value="now">当前实际时间</option><option value="09:00">模拟早上 09:00</option><option value="12:00">模拟中午 12:00</option><option value="20:00">模拟晚上 20:00</option></select>';
+ const clock=document.createElement('label');clock.className='field-label';clock.innerHTML=`预览／测试时段（仅测试使用，不修改正式计划）<select id="preview-clock"><option value="now">当前实际时间</option>${OfficeHubMessage.periods.map(p=>`<option value="${p.sample}">模拟${p.label} ${p.sample}</option>`).join('')}</select>`;
  root.querySelector('.preview-box').before(clock);$('#preview-clock').value=draft.previewClock||'now';$('#preview-clock').onchange=updateMessagePreview;
  const extra=document.createElement('div');extra.innerHTML='<div id="preview-mentions" class="preview-mention"></div><div id="preview-meta" class="message-help"></div>';root.querySelector('.preview-box').append(extra);updateMessagePreview();
 }
@@ -170,15 +221,33 @@ function scheduleEditor(){
  const config=document.createElement('section');config.id='schedule-config';config.innerHTML=`<h3>发送计划</h3><p class="security-note">同一个机器人可以被多个任务共用。本任务也可以添加多个发送时间，各时间发送同一条消息；不同内容请新建独立任务。</p><label class="field-label">重复周期<select id="freq"><option value="daily">每天</option><option value="weekdays">周一至周五</option><option value="weekly">每周自选日期</option></select></label><div class="field-label">每周执行日（可多选）</div><div class="weekday-actions"><button type="button" data-days="all" class="secondary-button">每天／全选</button><button type="button" data-days="work" class="secondary-button">工作日</button></div><div class="weekday-grid">${[1,2,3,4,5,6,0].map(d=>`<label><input type="checkbox" data-weekday value="${d}" ${selected.includes(d)?'checked':''}>周${['日','一','二','三','四','五','六'][d]}</label>`).join('')}</div><div class="field-label">发送时间（服务器本地时间）</div><div class="schedule-times">${(draft.times||[draft.time||'09:00']).map((t,i)=>`<div class="schedule-time-row"><input type="time" data-schedule-time value="${h(t)}" aria-label="发送时间 ${i+1}"><button type="button" class="secondary-button" data-remove-time="${i}">移除</button></div>`).join('')}</div><button type="button" class="secondary-button" id="add-schedule-time">＋ 添加发送时间</button>`;
  return config;
 }
+function validateFlowDraft(){
+  if(!draft.name?.trim())throw Error('请填写流程名称');
+  OfficeHubMessage.options(draft);
+  if(!draft.channelId)throw Error('请先添加机器人连接');
+  if(!draft.message?.trim())throw Error('请填写消息内容');
+  if(draft.trigger==='schedule'&&(!draft.times?.length||draft.times.some(t=>!/^([01]\d|2[0-3]):[0-5]\d$/.test(t))||!draft.days?.length))throw Error('请填写每个发送时间，并至少选择一个执行日');
+}
+async function submitFlowDraft(){
+  saveFields();saveMessageOptions();
+  try{
+    validateFlowDraft();
+    const editing=!!draft.id;
+    const saved=await api(editing?'/flows/'+draft.id:'/flows',{method:editing?'PUT':'POST',body:JSON.stringify(draft)});
+    modal.classList.remove('show');await refresh();
+    say(editing?'修改已保存':draft.trigger==='event'?'事件流程已保存，请配置外部请求':draft.trigger==='manual'?'手动任务已保存，点击运行时发送':'日程已启用，等待计划时间');
+    if(saved.trigger==='event'&&typeof showEventGuide==='function')await showEventGuide(saved);
+  }catch(error){say(error.message);}
+}
 function wizard() {
   let content = `<div class="section-kicker">AUTOMATION BUILDER</div><h2>${['','设置触发方式','配置发送动作','确认并创建'][step]}</h2><p>配置自动化 · 企业微信群机器人</p><div class="wizard-steps">${['触发器','发送动作','确认'].map((label, i) => `<div class="wizard-step ${i + 1 === step ? 'current' : i + 1 < step ? 'done' : ''}"><i>${i + 1 < step ? '✓' : i + 1}</i>${label}</div>`).join('')}</div>`;
   if (step === 1) {
-    content += `<label class="field-label">流程名称<input id="flow-name" maxlength="80" value="${h(draft.name || '')}" placeholder="例如：每日工作提醒"></label><div class="field-label">选择触发方式</div><div class="trigger-options"><button type="button" class="trigger-choice ${draft.trigger === 'schedule' ? 'selected' : ''}" data-trigger="schedule"><b>◷ 定时触发</b><small>按日程自动执行提醒或通知</small></button><button type="button" class="trigger-choice ${draft.trigger === 'manual' ? 'selected' : ''}" data-trigger="manual"><b>⚡ 手动触发</b><small>需要时一键运行指定流程</small></button><button type="button" class="trigger-choice ${draft.trigger === 'event' ? 'selected' : ''}" data-trigger="event"><b>⌁ 事件触发</b><small>外部系统调用 Webhook 后发送</small></button></div>`;
+    content += `<label class="field-label">流程名称<input id="flow-name" maxlength="80" value="${h(draft.name || '')}" placeholder="例如：每日工作提醒"></label><label class="field-label">自动化分组<select id="flow-group"><option value="">未分组</option>${(state.flowGroups||[]).map(group=>`<option value="${h(group.id)}" ${draft.groupId===group.id?'selected':''}>${h(group.name)}</option>`).join('')}</select></label><div class="field-label">选择触发方式</div><div class="trigger-options"><button type="button" class="trigger-choice ${draft.trigger === 'schedule' ? 'selected' : ''}" data-trigger="schedule"><b>◷ 定时触发</b><small>按日程自动执行提醒或通知</small></button><button type="button" class="trigger-choice ${draft.trigger === 'manual' ? 'selected' : ''}" data-trigger="manual"><b>⚡ 手动触发</b><small>需要时一键运行指定流程</small></button><button type="button" class="trigger-choice ${draft.trigger === 'event' ? 'selected' : ''}" data-trigger="event"><b>⌁ 事件触发</b><small>外部系统调用 Webhook 后发送</small></button></div>`;
     if (draft.trigger === 'event') content += `<div class="security-note">保存后会生成唯一事件地址。外部系统向该地址 POST JSON 数据，OfficeHub 会把数据填入消息模板并发送到企业微信群。</div>`;
   }
   if (step === 2) content += `<label class="field-label">发送到<select id="flow-channel">${state.channels.map(channel => `<option value="${channel.id}" ${draft.channelId === channel.id ? 'selected' : ''}>${h(channel.name)}</option>`).join('') || '<option value="">请先添加机器人连接</option>'}</select></label><div class="field-label">消息格式</div><div class="format-switch"><button type="button" data-format="text" class="${draft.format === 'text' ? 'chosen' : ''}">文本</button><button type="button" data-format="markdown" class="${draft.format === 'markdown' ? 'chosen' : ''}">Markdown</button></div><label class="field-label">消息内容<textarea id="flow-message" rows="5" placeholder="可以使用变量，如 {{姓名}}、{{事项}}">${h(draft.message || '早上好，今天的工作提醒已更新。')}</textarea></label><div class="preview-box"><div class="preview-title">发送预览</div><div id="preview">${h(draft.message || '早上好，今天的工作提醒已更新。')}</div></div>`;
   if (step === 3) { const channel = state.channels.find(item => item.id === draft.channelId); content += `<div class="review-card"><div><span>流程名称</span><b>${h(draft.name)}</b></div><div><span>触发方式</span><b>${triggerName(draft.trigger)}</b></div><div><span>机器人</span><b>${h(channel?.name || '未选择')}</b></div><div><span>格式</span><b>${draft.format === 'markdown' ? 'Markdown' : '文本'}</b></div><div class="review-message">${h(draft.message).replace(/\n/g, '<br>')}</div></div>`; }
-  content += `<div class="wizard-footer"><button type="button" class="secondary-button" id="back">${step === 1 ? '取消' : '上一步'}</button><div><button type="button" class="primary-button" id="next">${step === 3 ? '创建并启用' : '继续'}</button></div></div>`;
+  content += `<div class="wizard-footer"><button type="button" class="secondary-button" id="back">${step === 1 || draft.id&&step===2 ? '关闭' : '上一步'}</button><div>${draft.id&&step===2?'<button type="button" class="secondary-button" id="edit-basics">修改名称与触发方式</button>':''}${draft.id&&step===1?'<button type="button" class="secondary-button" id="save-edit">直接保存</button>':''}${!draft.id&&step===2?'<button type="button" class="secondary-button" id="save-direct">直接创建</button>':''}<button type="button" class="primary-button" id="next">${draft.id&&step===2?'保存修改':step===3?'创建并启用':step===2?'检查配置':'继续'}</button></div></div>`;
   root.innerHTML = content;
   if(step===2||step===3){
     const box=document.createElement('section');box.className='draft-test-box';box.innerHTML=`<button type="button" class="secondary-button" id="test-draft-message">发送当前消息测试</button><p class="message-help">立即向所选群发送当前内容及 @提醒，时间按实际发送时刻计算；不会启用任务或修改原定计划。</p>${draft.trigger==='event'?'<label class="field-label">测试变量（JSON，可选）<textarea id="test-sample-data" rows="3" placeholder=\'{"姓名":"张三","事项":"日报"}\'></textarea></label>':''}<div id="draft-test-result" role="status" aria-live="polite"></div>`;root.querySelector('.wizard-footer').before(box);
@@ -199,11 +268,11 @@ function wizard() {
     const row=document.createElement('div');const label=document.createElement('span');label.textContent='群成员提醒';const value=document.createElement('b');value.textContent=mentionDescription();row.append(label,value);root.querySelector('.review-card').prepend(row);
     try{root.querySelector('.review-message').textContent=OfficeHubMessage.render(draft,{},new Date(),state.settings.timezone||'Asia/Shanghai').content}catch{}
   }
-  if(draft.id){root.querySelector('h2').textContent='编辑任务 · '+['','触发方式','发送动作','确认修改'][step];if(step===3)$('#next').textContent='保存修改';}
+  if(draft.id){root.querySelector('h2').textContent='编辑任务 · '+['','名称与触发方式','日程与消息','确认修改'][step];if(step===3)$('#next').textContent='保存修改';}
   if(step===3&&draft.trigger==='schedule'){const row=document.createElement('div');const label=document.createElement('span');label.textContent='发送计划';const value=document.createElement('b');value.textContent=scheduleSummary(draft);row.append(label,value);root.querySelector('.review-card').prepend(row);}
   if(step===2){
     installMessageEditor();
-    const connect=document.createElement('button');connect.type='button';connect.className='secondary-button';connect.textContent='＋ 连接新机器人';connect.onclick=()=>{saveFields();channelModal.classList.add('show')};root.querySelector('#flow-channel').closest('label').after(connect);
+    const connect=document.createElement('button');connect.type='button';connect.className='secondary-button';connect.textContent='＋ 连接新机器人';connect.onclick=()=>{saveFields();window.editChannelId=null;channelTicket=null;$('#channel-form').reset();$('#channel-form [name=webhook]').required=true;$('#channel-form [name=webhook]').placeholder='https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…';$('#test-channel').textContent='发送测试消息';$('#channel-test-result').textContent='填写新机器人地址，测试成功后保存。';channelModal.classList.add('show')};root.querySelector('#flow-channel').closest('label').after(connect);
     if(draft.trigger==='schedule'){
       root.querySelector('.wizard-steps').after(scheduleEditor());$('#freq').value=draft.frequency||'daily';
       $('#freq').onchange=()=>{saveFields();if(draft.frequency==='daily')draft.days=[0,1,2,3,4,5,6];if(draft.frequency==='weekdays')draft.days=[1,2,3,4,5];wizard()};
@@ -215,13 +284,16 @@ function wizard() {
   }
   $$('[data-format]').forEach(button => button.onclick = () => { saveFields();saveMessageOptions();if(button.dataset.format==='markdown'&&draft.mentionMode&&draft.mentionMode!=='none')return say('请先选择“不提醒”，再切换 Markdown');draft.format = button.dataset.format; wizard(); });
   $('#flow-message')?.addEventListener('input', updateMessagePreview);
-  $('#back').onclick = () => { if (step === 1) { modal.classList.remove('show'); return; } saveFields();saveMessageOptions();step -= 1; wizard(); };
+  $('#edit-basics')?.addEventListener('click',()=>{saveFields();saveMessageOptions();step=1;wizard()});
+  $('#save-edit')?.addEventListener('click',submitFlowDraft);
+  $('#save-direct')?.addEventListener('click',submitFlowDraft);
+  $('#back').onclick = () => { if (step === 1 || draft.id&&step===2) { modal.classList.remove('show'); return; } saveFields();saveMessageOptions();step -= 1; wizard(); };
   $('#next').onclick = async () => {
     saveFields();saveMessageOptions();
-    if(step===2){try{OfficeHubMessage.options(draft)}catch(e){return say(e.message)}}
+    if(draft.id&&step===2)return submitFlowDraft();
     if (step === 1) { if (!draft.name?.trim()) return say('请填写流程名称');step = 2; wizard(); return; }
-    if (step === 2) { if (!draft.channelId) return say('请先添加机器人连接'); if (!draft.message?.trim()) return say('请填写消息内容');if(draft.trigger==='schedule'&&(!draft.times?.length||draft.times.some(t=>!/^([01]\d|2[0-3]):[0-5]\d$/.test(t))||!draft.days?.length))return say('请填写每个发送时间，并至少选择一个执行日');step = 3; wizard(); return; }
-    try { const editing=!!draft.id;const saved=await api(editing?'/flows/'+draft.id:'/flows', { method:editing?'PUT':'POST', body:JSON.stringify(draft) }); modal.classList.remove('show'); await refresh(); say(editing?'修改已保存':draft.trigger==='event'?'事件流程已保存，请配置外部请求':draft.trigger==='manual'?'手动任务已保存，点击运行时发送':'日程已启用，等待计划时间');if(saved.trigger==='event'&&typeof showEventGuide==='function')await showEventGuide(saved); } catch (e) { say(e.message); }
+    if (step === 2) { try{validateFlowDraft()}catch(e){return say(e.message)}step = 3; wizard(); return; }
+    await submitFlowDraft();
   };
 }
 
@@ -243,13 +315,14 @@ $$('[data-close]').forEach(button => button.onclick = () => modal.classList.remo
 $$('[data-close-channel]').forEach(button => button.onclick = () => channelModal.classList.remove('show'));
 modal.onclick = event => { if (event.target === modal) modal.classList.remove('show'); };
 channelModal.onclick = event => { if (event.target === channelModal) channelModal.classList.remove('show'); };
-$('#channel-form').onsubmit = async event => { event.preventDefault(); const element=event.currentTarget; const form = new FormData(element); if(!channelTicket)return say('请先点击发送测试消息，验证成功后再保存');try { const c=await api(window.editChannelId?'/channels/'+window.editChannelId:'/channels', { method:window.editChannelId?'PUT':'POST', body:JSON.stringify({ name:form.get('name'), webhook:form.get('webhook'),ticket:channelTicket,sign:form.get('sign')||'' }) });element.reset();window.editChannelId=null;channelTicket=null; channelModal.classList.remove('show'); await refresh();if(modal.classList.contains('show')){draft.channelId=c.id;wizard()}say('机器人已验证并保存'); } catch (error) { say(error.message); } };
+$('#channel-form').onsubmit = async event => { event.preventDefault(); const element=event.currentTarget; const form = new FormData(element); const webhook=String(form.get('webhook')||'').trim();const editing=!!window.editChannelId;if((!editing||webhook)&&!channelTicket)return say('更换或新建机器人地址前，请先发送测试消息并验证成功');try { const payload={name:form.get('name'),groupId:form.get('groupId')||null};if(webhook)Object.assign(payload,{webhook,ticket:channelTicket,sign:form.get('sign')||''});const c=await api(editing?'/channels/'+window.editChannelId:'/channels', { method:editing?'PUT':'POST', body:JSON.stringify(payload) });element.reset();window.editChannelId=null;channelTicket=null; channelModal.classList.remove('show'); await refresh();if(modal.classList.contains('show')){draft.channelId=c.id;wizard()}say(editing?'机器人连接已更新':'机器人已验证并保存'); } catch (error) { say(error.message); } };
 $('#channel-form input[name="webhook"]').addEventListener('input',()=>{channelTicket=null;$('#channel-test-result').textContent='地址已更改，请重新发送测试消息。';$('#channel-test-result').classList.remove('success','error');});
 $('#test-channel').onclick = async () => {
   const form = new FormData($('#channel-form'));
   const webhook = String(form.get('webhook') || '').trim();
   const result = $('#channel-test-result');
-  if (!webhook) { result.textContent = '请先粘贴企业微信群机器人的 Webhook 地址。'; result.classList.add('error'); return; }
+  if (!webhook&&window.editChannelId) { const button=$('#test-channel');button.disabled=true;try{const response=await api('/channels/'+window.editChannelId+'/test',{method:'POST',body:'{}'});result.textContent='原连接可用：'+response.message;result.classList.remove('error');result.classList.add('success');}catch(error){result.textContent='复测失败：'+error.message;result.classList.add('error');}finally{button.disabled=false}return; }
+  if (!webhook) { result.textContent = '请先粘贴群机器人的 Webhook 地址。'; result.classList.add('error'); return; }
   const button = $('#test-channel'); button.disabled = true; button.textContent = '正在测试…';
   channelTicket=null;
   result.textContent = '正在向企业微信发送一条测试消息，请查看目标群聊。'; result.classList.remove('error','success');

@@ -1,0 +1,6 @@
+{
+  "port": 8788,
+  "origin": "http://110.42.231.120:8082",
+  "storage": "json",
+  "allowHttpLogin": true
+}

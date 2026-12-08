@@ -5,3 +5,4 @@ node_modules/
 backups/
 logs/
 frontend/dist/
+releases/

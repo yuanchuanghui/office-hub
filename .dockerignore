@@ -5,3 +5,4 @@ logs
 .git
 node_modules
 *.log
+releases

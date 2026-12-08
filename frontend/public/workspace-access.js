@@ -1,0 +1,34 @@
+// Workspace membership and switching. The API enforces isolation; this menu only exposes it.
+let availableWorkspaces=[];
+async function loadWorkspaceMenu(){
+ if(!currentUser)return;
+ try{availableWorkspaces=await api('/workspaces');const remembered=localStorage.getItem('officehubWorkspaceId');if(remembered&&!availableWorkspaces.some(w=>w.id===remembered)){localStorage.removeItem('officehubWorkspaceId');await refresh();}const selected=availableWorkspaces.find(w=>w.id===state.workspaceId)||availableWorkspaces[0];
+  const switcher=document.querySelector('.workspace-switch');if(selected&&switcher){switcher.querySelector('b').textContent=selected.name;switcher.querySelector('small').textContent=selected.role==='editor'?({create:'仅新增',edit:'仅编辑',full:'新增和编辑'})[memberPreset(selected)]||'编辑者':({owner:'所有者',admin:'管理员',viewer:'只读成员'})[selected.role]||'工作空间';switcher.setAttribute('role','button');switcher.tabIndex=0;switcher.title='切换或管理工作空间';}
+ }catch(error){say(error.message);}
+}
+window.loadWorkspaceMenu=loadWorkspaceMenu;
+async function workspaceMenu(){
+ await loadWorkspaceMenu();
+ const selected=availableWorkspaces.find(w=>w.id===state.workspaceId);
+ const d=dialog('我的工作空间',`<p>每个工作空间的机器人、表格、自动化和记录相互隔离。你只能看到已加入的空间。</p><div class="workspace-access-list">${availableWorkspaces.map(w=>`<article class="workspace-access-row"><div><b>${h(w.name)}</b><small>${h(({owner:'所有者',admin:'管理员',editor:'编辑者',viewer:'只读成员'})[w.role]||w.role)} · ${w.memberCount} 位成员</small></div><div class="workspace-access-row-actions"><button type="button" data-switch="${h(w.id)}" ${w.id===state.workspaceId?'disabled':''}>${w.id===state.workspaceId?'当前空间':'进入'}</button>${['owner','admin'].includes(w.role)?`<button type="button" data-manage-space="${h(w.id)}">员工权限</button>`:''}</div></article>`).join('')}</div><div class="workspace-access-actions"><button type="button" class="primary-button" data-create-space>＋ 新建工作空间</button></div>`);
+ d.querySelectorAll('[data-switch]').forEach(b=>b.onclick=async()=>{localStorage.setItem('officehubWorkspaceId',b.dataset.switch);d.close();await refresh();if(state.workspaceId===b.dataset.switch)setNav(currentPage);await loadWorkspaceMenu();updateAccount();});
+ d.querySelector('[data-create-space]').onclick=()=>{
+  const form=dialog('新建工作空间','<p>新空间从空白开始，现有机器人的密钥和任务不会复制过去。</p><form><label class="field-label">工作空间名称<input name="name" maxlength="60" required placeholder="例如：设计团队"></label><p role="alert" data-error></p><button class="primary-button">创建并进入</button></form>');
+  form.querySelector('form').onsubmit=async e=>{e.preventDefault();const b=form.querySelector('button');b.disabled=true;try{const w=await api('/workspaces',{method:'POST',body:JSON.stringify({name:e.target.elements.name.value})});localStorage.setItem('officehubWorkspaceId',w.id);form.close();d.close();await refresh();if(state.workspaceId===w.id)setNav(currentPage);await loadWorkspaceMenu();updateAccount();say('工作空间已创建');}catch(error){form.querySelector('[data-error]').textContent=error.message;}finally{b.disabled=false;}};
+ };
+ d.querySelectorAll('[data-manage-space]').forEach(b=>b.onclick=()=>workspaceMembers(b.dataset.manageSpace));
+}
+function memberPreset(member){if(member.role==='owner'||member.role==='admin'||member.role==='viewer')return member.role;return member.permissions?.create===false?'edit':member.permissions?.edit===false?'create':'full';}
+function memberRole(value){return value==='owner'?'owner':value==='admin'?'admin':value==='viewer'?'viewer':'editor';}
+function memberPermissions(value){return value==='create'?{create:true,edit:false}:value==='edit'?{create:false,edit:true}:value==='full'?{create:true,edit:true}:undefined;}
+function memberOptions(owner){return `<option value="viewer">只读 · 查看当前空间</option><option value="create">仅新增 · 可创建，不能改已有内容</option><option value="edit">仅编辑 · 可修改，不能新建</option><option value="full">新增和编辑 · 日常协作</option>${owner?'<option value="admin">管理员 · 管理员工与设置</option>':''}`;}
+async function workspaceMembers(id){
+ const w=await api('/workspaces/'+id);
+ const d=dialog('员工权限 · '+w.name,`<p>每个空间单独设置员工权限。员工先注册账户，再通过邮箱加入此空间。权限修改保存后立即生效。</p><div class="workspace-access-list">${w.members.map(m=>`<article class="workspace-access-row workspace-member-row" data-member-email="${h(m.email)}"><div><b>${h(m.name||m.email)}</b><small>${h(m.email)}</small></div>${m.role==='owner'?'<span class="status-text good">所有者</span>':w.role!=='owner'&&m.role==='admin'?'<span class="status-text">管理员</span>':`<div class="workspace-member-controls"><select aria-label="${h(m.email)} 的权限" data-member-permission>${memberOptions(w.role==='owner')}</select><button type="button" data-save-member>保存</button><button type="button" data-remove-member>移除</button></div>`}</article>`).join('')}</div><form class="workspace-access-form"><h3>添加内部员工</h3><label class="field-label">已注册员工邮箱<input type="email" name="email" required placeholder="member@example.com"></label><label class="field-label">此空间的权限<select name="permission">${memberOptions(w.role==='owner')}</select></label><p class="ops-muted">“仅新增”可创建任务、连接和资料；“仅编辑”可修改现有内容。管理员可管理本空间员工。</p><p role="alert" data-error></p><button class="primary-button">添加员工</button></form>`);
+ d.querySelectorAll('.workspace-member-row').forEach((row,index)=>{const member=w.members[index],select=row.querySelector('[data-member-permission]');if(!select)return;select.value=memberPreset(member);row.querySelector('[data-save-member]').onclick=async e=>{const b=e.currentTarget;b.disabled=true;try{const value=select.value;await api('/workspaces/'+id+'/members',{method:'PUT',body:JSON.stringify({email:member.email,role:memberRole(value),permissions:memberPermissions(value)})});say('员工权限已保存');}catch(error){say(error.message)}finally{b.disabled=false;}};row.querySelector('[data-remove-member]').onclick=async()=>{if(!confirm('移除此员工对当前工作空间的访问权限？'))return;try{await api('/workspaces/'+id+'/members',{method:'DELETE',body:JSON.stringify({email:member.email})});d.close();workspaceMembers(id);say('员工已移除');}catch(error){say(error.message);}};});
+ d.querySelector('form').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;try{const value=e.target.elements.permission.value;await api('/workspaces/'+id+'/members',{method:'PUT',body:JSON.stringify({email:e.target.elements.email.value,role:memberRole(value),permissions:memberPermissions(value)})});d.close();workspaceMembers(id);say('员工已加入此空间');}catch(error){e.target.querySelector('[data-error]').textContent=error.message;}finally{b.disabled=false;}};
+}
+const workspaceSwitcher=document.querySelector('.workspace-switch');
+workspaceSwitcher?.addEventListener('click',workspaceMenu);
+workspaceSwitcher?.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();workspaceMenu();}});
+setTimeout(loadWorkspaceMenu,0);

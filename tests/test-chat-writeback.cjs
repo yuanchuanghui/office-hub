@@ -1,0 +1,35 @@
+const assert=require('node:assert/strict'),chat=require('../backend/table-chat'),write=require('../backend/table-chat-writeback');
+const cryptoApi={decrypt:v=>v};
+function fixture(provider='excel'){
+ const bot={id:'bot',botId:'official',enabled:true,access:'bot'},table={id:'table',name:'任务表',provider,range:'A1:C4',fileId:'file',sheetId:'sheet',credentials:JSON.stringify({accessToken:'test'}),rows:[['编号','状态','备注'],['T001','未完成','旧备注']]};
+ const db={tables:[table],tableBots:[bot],tableChatRules:[],tableChatJobs:[]};const rule=chat.normalizeRule({name:'查任务',botId:'bot',tableId:'table',prefix:'查任务',lookupField:'编号',columns:['编号','状态','备注'],operator:'contains',writeEnabled:true,writeColumns:['状态','备注'],writeUsers:['staff']},null,db);db.tableChatRules.push(rule);return {db,bot,rule,body:{from:{userid:'staff'},chattype:'group',chatid:'group1'},save:async()=>{}};
+}
+async function command(f,text,body=f.body){return write.execute(write.select(f.bot,text,f.db,body),f.bot,body,f.db,f.save,cryptoApi);}
+(async()=>{
+ let f=fixture();await assert.rejects(command(f,'回填 查任务 T001 编号=T002'),/未允许/);await assert.rejects(command(f,'回填 查任务 T001 状态=已完成',{...f.body,from:{userid:'stranger'}}),/权限/);await assert.rejects(command(f,'回填 查任务 T001 状态==SUM(A1)'),/公式/);
+ let result=await command(f,'回填 查任务 编号=T001；状态=已完成');assert.match(result.text,/状态：未完成 → 已完成/);assert.match(result.text,/回复：确认/);assert.equal(f.db.tables[0].rows[1][1],'未完成','发起申请不能写入');let pending=f.db.tableChatJobs.find(j=>j.kind==='table-edit');
+ await assert.rejects(command(f,'确认回填 '+pending.code,{...f.body,chatid:'group2'}),/没有找到/);
+ result=await command(f,'确认');assert.match(result.text,/回填完成/);assert.equal(f.db.tables[0].rows[1][1],'已完成');assert.equal(pending.status,'applied');await assert.rejects(command(f,'确认回填 '+pending.code),/不会重复/);
+ f=fixture();await assert.rejects(command(f,'回填 查任务 日期=今天'),/示例|完整编号/);await assert.rejects(command(f,'回填 查任务 日期=今天；状态=已完成'),/定位记录请填写/);
+ f=fixture();f.rule.writeEnabled=false;await assert.rejects(command(f,'回填 查任务 编号=T001；状态=已完成'),/第4步/);
+ f=fixture();await command(f,'回填 查任务 T001 备注=新备注');pending=f.db.tableChatJobs[0];f.db.tables[0].rows[1][2]='其他成员已改';await assert.rejects(command(f,'确认回填 '+pending.code),/已变化/);assert.equal(f.db.tables[0].rows[1][2],'其他成员已改');
+ f=fixture();await command(f,'回填 查任务 T001 状态=已完成');pending=f.db.tableChatJobs[0];await command(f,'取消回填 '+pending.code);assert.equal(pending.status,'cancelled');assert.equal(f.db.tables[0].rows[1][1],'未完成');
+ f=fixture();await command(f,'回填 查任务 编号=T001；状态=已完成');await command(f,'取消');assert.equal(f.db.tableChatJobs[0].status,'cancelled');
+ f=fixture();await command(f,'回填 查任务 编号=T001；状态=已完成');await command(f,'回填 查任务 编号=T001；备注=另一条');await assert.rejects(command(f,'确认'),/多条待确认/);assert.equal(f.db.tables[0].rows[1][1],'未完成');
+ f=fixture();await command(f,'回填 查任务 T001 状态=已完成');pending=f.db.tableChatJobs[0];pending.expiresAt=new Date(0).toISOString();await assert.rejects(command(f,'确认回填 '+pending.code),/过期/);
+ f=fixture();f.db.tables[0].rows.push(['T001','另一个任务','']);await assert.rejects(command(f,'回填 查任务 T001 状态=已完成'),/多行/);
+ f=fixture();f.db.tables[0].rows[0]=['日期','编号','状态','备注'];f.db.tables[0].rows[1]=['2026-11-28','T001','未完成','旧备注'];f.rule.lookupField='日期';f.rule.writeKeyField='编号';f.rule.columns=['日期','编号','状态','备注'];f.rule.matchFields=['日期','编号'];f.rule.writeColumns=['状态'];const keyed=await command(f,'回填 查任务 编号=T001；状态=已完成');assert.match(keyed.text,/编号：T001/);await command(f,'确认');assert.equal(f.db.tables[0].rows[1][2],'已完成');
+ f=fixture();let checkResult;await chat.route({method:'POST'}, {},new URL('http://localhost/api/table-chat/writeback-check'),f.db,f.save,async()=>({...f.rule}),(_,status,value)=>{checkResult={status,value};},cryptoApi,{role:'admin'});assert.equal(checkResult.status,200);assert.equal(checkResult.value.rows,1);assert.equal(checkResult.value.duplicateValues,0);assert.match(checkResult.value.sample,/编号=T001；状态=新内容/);
+ f.db.tables[0].rows.push(['T001','未完成','另一条']);await chat.route({method:'POST'}, {},new URL('http://localhost/api/table-chat/writeback-check'),f.db,f.save,async()=>({...f.rule}),(_,status,value)=>{checkResult={status,value};},cryptoApi,{role:'admin'});assert.equal(checkResult.value.duplicateValues,1);assert.equal(checkResult.value.sample,null);
+ // Query -> proposal -> confirmation through the actual message handler, including duplicate callbacks.
+ f=fixture();const texts=[],client={replyStream:async(_,id,text)=>texts.push(text)},rt={active:0};let count=0;
+ async function message(text,id=String(++count)){return chat.handleMessage(f.bot,{headers:{req_id:id},body:{...f.body,aibotid:'official',msgid:id,msgtype:'text',text:{content:text}}},f.db,f.save,cryptoApi,client,rt);}
+ await message('@机器人 查任务 T001');assert.match(texts.at(-1),/未完成/);await message('回填 查任务 T001 状态=已完成');pending=f.db.tableChatJobs.find(j=>j.kind==='table-edit');await message('确认回填 '+pending.code,'confirm-message');await message('确认回填 '+pending.code,'confirm-message');assert.equal(f.db.tables[0].rows[1][1],'已完成');assert.equal(texts.filter(t=>t.includes('回填完成')).length,1);
+ // Cloud coordinates retain physical blank rows. A timeout never triggers an automatic second write.
+ const previous=global.fetch;let requests=[];global.fetch=async(url,opts={})=>{if(opts.method==='POST'){requests.push(JSON.parse(opts.body));return new Response(JSON.stringify({code:0,data:{}}));}return new Response(JSON.stringify({code:0,data:{range_data:[['编号','状态','备注'],['','',''],['T001','未完成','旧备注']].flatMap((row,r)=>row.map((v,c)=>({row_from:r,col_from:c,cell_text:v})))}}));};
+ try{f=fixture('wps-sheet');await command(f,'回填 查任务 T001 状态=已完成');pending=f.db.tableChatJobs[0];await command(f,'确认回填 '+pending.code);assert.equal(requests[0].range_data[0].row_from,2);assert.equal(requests[0].range_data[0].col_from,1);
+ f=fixture('wps-sheet');await command(f,'回填 查任务 T001 状态=已完成');pending=f.db.tableChatJobs[0];global.fetch=async(url,opts={})=>{if(opts.method==='POST'){requests.push({timeout:true});throw Error('timeout');}return previousMock(url,opts);};const previousMock=async()=>new Response(JSON.stringify({code:0,data:{range_data:[['编号','状态','备注'],['T001','未完成','旧备注']].flatMap((row,r)=>row.map((v,c)=>({row_from:r,col_from:c,cell_text:v})))}}));await assert.rejects(command(f,'确认回填 '+pending.code),/待核对/);assert.equal(pending.status,'write_unknown');const calls=requests.length;await assert.rejects(command(f,'确认回填 '+pending.code));assert.equal(requests.length,calls);
+ }finally{global.fetch=previous;}
+ f=fixture();f.db.tableChatJobs=[{kind:'table-edit',status:'writing'},{kind:'table-edit',status:'checking'}];write.recover(f.db);assert.equal(f.db.tableChatJobs[0].status,'write_unknown');assert.equal(f.db.tableChatJobs[1].status,'rejected');
+ console.log('PASS: scoped chat writeback, exact unique keys, preview/confirm/cancel/expiry, optimistic conflict, duplicate callbacks, WPS physical coordinates, uncertain writes and recovery. No real sends.');
+})().catch(error=>{console.error(error);process.exitCode=1;});

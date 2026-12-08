@@ -3,9 +3,10 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const DEFAULT_SETTINGS = { company: '栖木科技', timezone: 'Asia/Shanghai' };
+const ARCHIVE_COLLECTIONS={wecomArchiveMembers:'wecom_archive_members',wecomArchiveContacts:'wecom_archive_contacts',wecomArchiveConversations:'wecom_archive_conversations',wecomArchiveMessages:'wecom_archive_messages',wecomArchiveMedia:'wecom_archive_media',wecomArchiveSyncLogs:'wecom_archive_sync_logs',wecomArchiveAuditLogs:'wecom_archive_audit_logs',wecomArchivePermissions:'wecom_archive_permissions'};
 
 function defaults() {
-  return { channels: [], flows: [], runs: [], meetings: [], docs: [], settings: { ...DEFAULT_SETTINGS }, jobs: [], alerts: [] };
+  return { channels: [], channelGroups: [], flowGroups: [], flows: [], runs: [], meetings: [], docs: [], tables: [], inspections: [], inspectionRuns: [], reminderDeliveries: [], tableBots: [], tableChatRules: [], tableChatJobs: [], wpsAuthorizations: [], wpsOAuthStates: [], wecomArchiveMembers: [], wecomArchiveContacts: [], wecomArchiveConversations: [], wecomArchiveMessages: [], wecomArchiveMedia: [], wecomArchiveSyncLogs: [], wecomArchiveAuditLogs: [], wecomArchivePermissions: [], workspaces: [], settings: { ...DEFAULT_SETTINGS }, jobs: [], alerts: [] };
 }
 
 function mergeDefaults(value) {
@@ -14,10 +15,23 @@ function mergeDefaults(value) {
     ...base,
     ...(value || {}),
     channels: Array.isArray(value?.channels) ? value.channels : [],
+    workspaces: Array.isArray(value?.workspaces) ? value.workspaces : [],
+    channelGroups: Array.isArray(value?.channelGroups) ? value.channelGroups : [],
+    flowGroups: Array.isArray(value?.flowGroups) ? value.flowGroups : [],
     flows: Array.isArray(value?.flows) ? value.flows : [],
     runs: Array.isArray(value?.runs) ? value.runs : [],
     meetings: Array.isArray(value?.meetings) ? value.meetings : [],
     docs: Array.isArray(value?.docs) ? value.docs : [],
+    tables: Array.isArray(value?.tables) ? value.tables : [],
+    inspections: Array.isArray(value?.inspections) ? value.inspections : [],
+    inspectionRuns: Array.isArray(value?.inspectionRuns) ? value.inspectionRuns : [],
+    tableBots: Array.isArray(value?.tableBots) ? value.tableBots : [],
+    tableChatRules: Array.isArray(value?.tableChatRules) ? value.tableChatRules : [],
+    tableChatJobs: Array.isArray(value?.tableChatJobs) ? value.tableChatJobs : [],
+    reminderDeliveries: Array.isArray(value?.reminderDeliveries) ? value.reminderDeliveries : [],
+    wpsAuthorizations: Array.isArray(value?.wpsAuthorizations) ? value.wpsAuthorizations : [],
+    wpsOAuthStates: Array.isArray(value?.wpsOAuthStates) ? value.wpsOAuthStates : [],
+    ...Object.fromEntries(['wecomArchiveMembers','wecomArchiveContacts','wecomArchiveConversations','wecomArchiveMessages','wecomArchiveMedia','wecomArchiveSyncLogs','wecomArchiveAuditLogs','wecomArchivePermissions'].map(key=>[key,Array.isArray(value?.[key])?value[key]:[]])),
     jobs: Array.isArray(value?.jobs) ? value.jobs : [],
     alerts: Array.isArray(value?.alerts) ? value.alerts : [],
     settings: { ...DEFAULT_SETTINGS, ...(value?.settings || {}) },
@@ -49,6 +63,16 @@ function json(value, fallback) {
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS officehub_entities (kind VARCHAR(32) NOT NULL, id VARCHAR(191) NOT NULL, payload JSON NOT NULL, PRIMARY KEY(kind,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS wecom_archive_config (workspace_id VARCHAR(64) PRIMARY KEY, payload JSON NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS wecom_archive_sync_state (workspace_id VARCHAR(64) PRIMARY KEY, payload JSON NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS wecom_archive_members (workspace_id VARCHAR(64) NOT NULL, id VARCHAR(191) NOT NULL, payload JSON NOT NULL, PRIMARY KEY(workspace_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS wecom_archive_contacts (workspace_id VARCHAR(64) NOT NULL, id VARCHAR(191) NOT NULL, payload JSON NOT NULL, PRIMARY KEY(workspace_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS wecom_archive_conversations (workspace_id VARCHAR(64) NOT NULL, id VARCHAR(191) NOT NULL, kind VARCHAR(24), last_message_at DATETIME(3), payload JSON NOT NULL, PRIMARY KEY(workspace_id,id), INDEX idx_archive_conversations_time(workspace_id,last_message_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS wecom_archive_messages (workspace_id VARCHAR(64) NOT NULL, id VARCHAR(191) NOT NULL, msg_id VARCHAR(128), seq DECIMAL(20,0) NOT NULL, conversation_id VARCHAR(191), member_id VARCHAR(128), sent_at DATETIME(3), status VARCHAR(24), payload JSON NOT NULL, PRIMARY KEY(workspace_id,id), UNIQUE KEY uq_archive_seq(workspace_id,seq), INDEX idx_archive_msgid(workspace_id,msg_id), INDEX idx_archive_time(workspace_id,sent_at), INDEX idx_archive_conversation_time(workspace_id,conversation_id,sent_at), INDEX idx_archive_member_time(workspace_id,member_id,sent_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS wecom_archive_media (workspace_id VARCHAR(64) NOT NULL, id VARCHAR(191) NOT NULL, message_id VARCHAR(191), payload JSON NOT NULL, PRIMARY KEY(workspace_id,id), INDEX idx_archive_media_message(workspace_id,message_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS wecom_archive_sync_logs (workspace_id VARCHAR(64) NOT NULL, id VARCHAR(191) NOT NULL, at DATETIME(3), payload JSON NOT NULL, PRIMARY KEY(workspace_id,id), INDEX idx_archive_sync_time(workspace_id,at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS wecom_archive_audit_logs (workspace_id VARCHAR(64) NOT NULL, id VARCHAR(191) NOT NULL, at DATETIME(3), payload JSON NOT NULL, PRIMARY KEY(workspace_id,id), INDEX idx_archive_audit_time(workspace_id,at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS wecom_archive_permissions (workspace_id VARCHAR(64) NOT NULL, id VARCHAR(191) NOT NULL, payload JSON NOT NULL, PRIMARY KEY(workspace_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS officehub_workspace_data (id INT PRIMARY KEY, payload JSON NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS officehub_channels (
@@ -197,11 +221,11 @@ async function mysqlLoad(pool) {
   delete db.flowCounters;
   if (migrated) {
     const flowsById=new Map(db.flows.map(f=>[f.id,f])),jobsById=new Map(db.jobs.map(j=>[j.id,j])),runsById=new Map(db.runs.map(r=>[r.id,r]));
-    for (const key of ['accounts','tables','sessions','audit','customerConnections','customerPlans','customerRuns']) db[key] = [];
+    for (const key of ['accounts','workspaces','tables','inspections','inspectionRuns','reminderDeliveries','tableBots','tableChatRules','tableChatJobs','wpsAuthorizations','wpsOAuthStates','channelGroups','flowGroups','sessions','audit','customerConnections','customerPlans','customerRuns','wecomArchiveMembers','wecomArchiveContacts','wecomArchiveConversations','wecomArchiveMessages','wecomArchiveMedia','wecomArchiveSyncLogs','wecomArchiveAuditLogs','wecomArchivePermissions']) db[key] = [];
     db.details = {};
     for (const row of entities) {
       const value = json(row.payload, {});
-      if (['accounts','tables','sessions','audit','customerConnections','customerPlans','customerRuns'].includes(row.kind)) db[row.kind].push(value);
+      if (['accounts','workspaces','tables','inspections','inspectionRuns','reminderDeliveries','tableBots','tableChatRules','tableChatJobs','wpsAuthorizations','wpsOAuthStates','channelGroups','flowGroups','sessions','audit','customerConnections','customerPlans','customerRuns','wecomArchiveMembers','wecomArchiveContacts','wecomArchiveConversations','wecomArchiveMessages','wecomArchiveMedia','wecomArchiveSyncLogs','wecomArchiveAuditLogs','wecomArchivePermissions'].includes(row.kind)) db[row.kind].push(value);
       if (row.kind === 'details') db.details[row.id] = value;
       if (row.kind === 'flowMeta') { const flow=flowsById.get(row.id); if(flow)Object.assign(flow,value); }
       if (row.kind === 'jobMeta') { const job=jobsById.get(row.id); if(job)Object.assign(job,value); }
@@ -209,6 +233,16 @@ async function mysqlLoad(pool) {
     }
     db.audit.sort((a,b)=>b.at.localeCompare(a.at));
   }
+  for(const [key,table] of Object.entries(ARCHIVE_COLLECTIONS)){
+    const [stored]=await pool.query('SELECT workspace_id,payload FROM '+table);
+    const initialized=new Set();
+    for(const row of stored){const target=row.workspace_id==='default'?db:db.workspaces.find(w=>w.id===row.workspace_id)?.data;if(!target)continue;if(!initialized.has(row.workspace_id)){target[key]=[];initialized.add(row.workspace_id);}target[key].push(json(row.payload,{}));}
+  }
+  for(const [table,key] of [['wecom_archive_config','wecomArchive'],['wecom_archive_sync_state','wecomArchiveState']]){
+    const [stored]=await pool.query('SELECT workspace_id,payload FROM '+table);
+    for(const row of stored){const target=row.workspace_id==='default'?db:db.workspaces.find(w=>w.id===row.workspace_id)?.data;if(!target)continue;target.details||={};target.details[key]=json(row.payload,{});}
+  }
+  for(const workspace of db.workspaces||[]){workspace.data||={};for(const key of Object.keys(ARCHIVE_COLLECTIONS))workspace.data[key]||=[];workspace.data.details||={};}
   return db;
 }
 
@@ -251,6 +285,17 @@ async function autoMigrateJson(pool, sourceFile) {
   } catch (error) {
     throw Error(`自动迁移读取本地 JSON 失败，请保留原文件并修复后重试：${error.message}`);
   }
+  // Verify the original key before committing encrypted credentials to MySQL.
+  const credentials=[...state.channels,...(state.customerConnections||[]),...(state.tableBots||[])];
+  if(credentials.length){
+    try{
+      const key=crypto.createHash('sha256').update(fs.readFileSync(path.join(process.env.DATA_DIR||path.resolve(__dirname,'..','data'),'.encryption-key'))).digest();
+      for(const item of credentials){
+        const b=Buffer.from(item.secret,'base64'),decipher=crypto.createDecipheriv('aes-256-gcm',key,b.subarray(0,12));
+        decipher.setAuthTag(b.subarray(12,28));decipher.update(b.subarray(28));decipher.final();
+      }
+    }catch{throw Error('自动迁移已停止：原 .encryption-key 缺失或无法解密连接凭据。请同时上传原 JSON 和密钥，不要使用新密钥。');}
+  }
   const emptyPrevious = rowSets(defaults());
   emptyPrevious.get('officehub_entities').rows.clear();
   await mysqlSave(pool, state, emptyPrevious, [['json-auto-migration', JSON.stringify({ source: path.basename(sourceFile), migratedAt: new Date().toISOString() })]]);
@@ -270,7 +315,7 @@ function rowSets(state, extraMeta = []) {
   function collect(sql, rows) {
     const match = /INSERT INTO (\w+) \(([^)]+)\)/.exec(sql);
     const table=match[1], columns=match[2].split(',');
-    const keyCount=table==='officehub_entities'?2:1;
+    const keyCount=table==='officehub_entities'||table.startsWith('wecom_archive_')&&!['wecom_archive_config','wecom_archive_sync_state'].includes(table)?2:1;
     sets.set(table,{columns,keyCount,rows:new Map(rows.map(row=>[JSON.stringify(row.slice(0,keyCount)),row]))});
   }
   collect( 'INSERT INTO officehub_channels (id,name,secret,status,verified_at,last_error,created_at) VALUES (?,?,?,?,?,?,?)', state.channels.map(c => [c.id,c.name,c.secret,c.status||'unverified',toSqlTime(c.verifiedAt),c.lastError||null,toSqlTime(c.createdAt)||toSqlTime(new Date())]));
@@ -282,8 +327,21 @@ function rowSets(state, extraMeta = []) {
   collect( 'INSERT INTO officehub_jobs (id,flow_id,idempotency_key,scheduled_at,status,attempts,run_id,last_error,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)', state.jobs.map(j => [j.id,j.flowId,j.idempotencyKey,toSqlTime(j.scheduledAt)||toSqlTime(new Date()),j.status,j.attempts||0,j.runId||null,j.lastError||null,toSqlTime(j.createdAt)||toSqlTime(new Date()),toSqlTime(j.updatedAt)||toSqlTime(new Date())]));
   collect( 'INSERT INTO officehub_alerts (id,severity,title,message,flow_id,acknowledged,created_at) VALUES (?,?,?,?,?,?,?)', state.alerts.map(a => [a.id,a.severity,a.title,a.message,a.flowId||null,a.acknowledged?1:0,toSqlTime(a.createdAt)||toSqlTime(new Date())]));
   const entities=[['meta','version',JSON.stringify(1)], ...extraMeta.map(([id,payload])=>['meta',id,payload])];
-  for(const key of ['accounts','tables','sessions','audit','customerConnections','customerPlans','customerRuns']) for(const item of state[key]||[])entities.push([key,item.id,JSON.stringify(item)]);
-  for(const [key,value] of Object.entries(state.details||{}))entities.push(['details',key,JSON.stringify(value)]);
+  for(const key of ['accounts','workspaces','tables','inspections','inspectionRuns','reminderDeliveries','tableBots','tableChatRules','tableChatJobs','wpsAuthorizations','wpsOAuthStates','channelGroups','flowGroups','sessions','audit','customerConnections','customerPlans','customerRuns']) for(const item of state[key]||[]){
+    if(key==='workspaces'&&item.data){const copy={...item,data:{...item.data,details:{...item.data.details}}};for(const archiveKey of Object.keys(ARCHIVE_COLLECTIONS))delete copy.data[archiveKey];delete copy.data.details.wecomArchive;delete copy.data.details.wecomArchiveState;entities.push([key,item.id,JSON.stringify(copy)]);}
+    else entities.push([key,item.id,JSON.stringify(item)]);
+  }
+  for(const [key,value] of Object.entries(state.details||{}))if(!['wecomArchive','wecomArchiveState'].includes(key))entities.push(['details',key,JSON.stringify(value)]);
+  const scopes=[['default',state],...(state.workspaces||[]).filter(w=>w.id!=='default').map(w=>[w.id,w.data||{}])];
+  for(const [key,table] of Object.entries(ARCHIVE_COLLECTIONS)){
+    const items=scopes.flatMap(([workspaceId,data])=>(data[key]||[]).map(item=>[workspaceId,item]));
+    if(key==='wecomArchiveMessages')collect('INSERT INTO '+table+' (workspace_id,id,msg_id,seq,conversation_id,member_id,sent_at,status,payload) VALUES (?,?,?,?,?,?,?,?,?)',items.map(([w,x])=>[w,x.id,x.msgId||null,String(x.seq||0),x.conversationId||null,x.memberId||null,toSqlTime(x.sentAt),x.status||null,JSON.stringify(x)]));
+    else if(key==='wecomArchiveConversations')collect('INSERT INTO '+table+' (workspace_id,id,kind,last_message_at,payload) VALUES (?,?,?,?,?)',items.map(([w,x])=>[w,x.id,x.kind||null,toSqlTime(x.lastMessageAt),JSON.stringify(x)]));
+    else if(key==='wecomArchiveMedia')collect('INSERT INTO '+table+' (workspace_id,id,message_id,payload) VALUES (?,?,?,?)',items.map(([w,x])=>[w,x.id,x.messageId||null,JSON.stringify(x)]));
+    else if(key==='wecomArchiveSyncLogs'||key==='wecomArchiveAuditLogs')collect('INSERT INTO '+table+' (workspace_id,id,at,payload) VALUES (?,?,?,?)',items.map(([w,x])=>[w,x.id,toSqlTime(x.at),JSON.stringify(x)]));
+    else collect('INSERT INTO '+table+' (workspace_id,id,payload) VALUES (?,?,?)',items.map(([w,x])=>[w,x.id,JSON.stringify(x)]));
+  }
+  for(const [table,key] of [['wecom_archive_config','wecomArchive'],['wecom_archive_sync_state','wecomArchiveState']])collect('INSERT INTO '+table+' (workspace_id,payload) VALUES (?,?)',scopes.filter(([,data])=>data.details?.[key]).map(([w,data])=>[w,JSON.stringify(data.details[key])]));
   for(const f of state.flows)entities.push(['flowMeta',f.id,JSON.stringify({counter:f.counter})]);
   for(const r of state.runs)entities.push(['runMeta',r.id,JSON.stringify({counterAfter:r.counterAfter,resolution:r.resolution,resolvedAt:r.resolvedAt,resolvedBy:r.resolvedBy,deliveryStartedAt:r.deliveryStartedAt})]);
   for(const j of state.jobs)entities.push(['jobMeta',j.id,JSON.stringify({payloadHash:j.payloadHash})]);

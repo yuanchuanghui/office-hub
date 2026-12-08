@@ -1,0 +1,54 @@
+const assert=require('node:assert/strict');
+const diagnostics=require('../backend/wps-diagnostics');
+const {classify,redact}=require('../backend/wps-errors');
+const tables=require('../backend/tables');
+const originalFetch=global.fetch;
+const deps={encrypt:value=>value,decrypt:value=>value};
+const actor={id:'owner',role:'admin'};
+const response=(data,status=200)=>new Response(JSON.stringify(data),{status});
+const database=()=>({tables:[],wpsAuthorizations:[{accountId:'owner',appId:'app',encryptedAppKey:'private-key',encryptedAccessToken:'private-token',encryptedRefreshToken:'private-refresh',expiresAt:new Date(Date.now()+3600000).toISOString()}]});
+const run=(input,db=database())=>diagnostics.diagnose(input,db,async()=>{},deps,actor);
+async function main(){
+ let calls=[];
+ global.fetch=async(url,options={})=>{calls.push({url:String(url),options});throw Error('unexpected request');};
+ let result=await run({},{});assert.equal(result.status,'failed');assert.equal(result.steps[0].status,'failed');assert.equal(calls.length,0);
+ result=await run({});assert.equal(result.status,'needs_target');assert.equal(result.steps[1].status,'ready');assert.equal(calls.length,0);assert.equal(result.steps[2].status,'skipped');
+ global.fetch=async()=>response({code:403000001,msg:'kso: PermissionDenied err: ErrPrivileges: interface_company_doc'});
+ result=await run({fileId:'f'});assert.equal(result.issue.category,'entitlement');assert.equal(result.steps[2].status,'failed');assert.equal(result.steps[3].status,'skipped');assert.equal(result.steps[1].status,'ready');assert.match(result.issue.title,/权益/);assert.doesNotMatch(result.summary,/共享/);
+ await assert.rejects(tables.readJson(response({code:403000001,msg:'ErrPrivileges: interface_company_doc'})),/服务权益不足/);
+ global.fetch=async()=>response({code:403000001,msg:'PermissionDenied'});
+ result=await run({fileId:'f'});assert.equal(result.issue.category,'permission');
+ global.fetch=async()=>response({code:401000001,msg:'invalid token'},401);
+ result=await run({fileId:'f'});assert.equal(result.issue.category,'authorization');assert.equal(result.steps[1].status,'failed');
+ const db=database();const before=JSON.stringify(db);calls=[];
+ global.fetch=async(url,options={})=>{
+  calls.push({url:String(url),options});
+  if(String(url).endsWith('/schema'))return response({code:0,data:{sheets:[{id:3,name:'任务',sheet_type:'xlEtDataBaseSheet',fields:[{id:'B',name:'状态'}]}]}});
+  assert.equal(options.method,'POST');assert.equal(JSON.parse(options.body).page_size,1);assert.ok(String(url).endsWith('/records'));
+  return response({code:0,data:{records:[]}});
+ };
+ result=await run({fileId:'f',sheetId:'3'},db);assert.equal(result.status,'success');assert.equal(result.steps[4].sampleCount,0);assert.match(result.steps[4].message,/空表/);assert.equal(calls.length,2);assert.equal(JSON.stringify(db),before);
+ result=await run({fileId:'f',sheetId:'999'});assert.equal(result.steps[2].status,'success');assert.equal(result.steps[3].status,'failed');assert.equal(result.steps[4].status,'skipped');
+ global.fetch=async url=>String(url).endsWith('/schema')?response({code:0,data:{sheets:[{id:3,name:'任务',fields:[{name:'状态'}]}]}}):response({code:403000001,msg:'PermissionDenied records'});
+ result=await run({fileId:'f'});assert.equal(result.steps[3].status,'success');assert.equal(result.steps[4].status,'failed');
+ global.fetch=async url=>String(url).endsWith('/schema')?response({code:0,data:{sheets:[{id:3,name:'任务',fields:[{name:'状态'}]}]}}):response({code:0,data:{records:[{fields:'{"状态":"SECRET-CELL-CONTENT"}'}]}});
+ result=await run({fileId:'f'});assert.equal(result.status,'success');assert.equal(JSON.stringify(result).includes('SECRET-CELL-CONTENT'),false);
+ calls=[];global.fetch=async(url,options={})=>{
+  calls.push({url:String(url),options});assert.equal(options.method,undefined);
+  if(String(url).endsWith('/worksheets'))return response({code:0,data:{sheets:[{sheet_id:1,name:'普通表',max_row:5,max_col:3}]}});
+  const parsed=new URL(url);assert.equal(parsed.searchParams.get('row_from'),parsed.searchParams.get('row_to'));
+  return response({code:0,data:{range_data:[{cell_text:parsed.searchParams.get('row_from')==='0'?'任务':'PRIVATE-VALUE'}]}});
+ };
+ result=await run({provider:'wps-sheet',fileId:'f',sheetId:'1'});assert.equal(result.status,'success');assert.equal(calls.length,3);assert.equal(JSON.stringify(result).includes('PRIVATE-VALUE'),false);
+ result=await run({provider:'wps-sheet',fileId:'f',sheetId:'1',range:'A1:C1'});assert.equal(result.status,'warning');assert.equal(result.steps[4].status,'skipped');
+ global.fetch=async()=>response({code:403000001,msg:'denied private-token private-key private-refresh access_token=extra-secret'});
+ result=await run({fileId:'f'});const serialized=JSON.stringify(result);for(const secret of ['private-token','private-key','private-refresh','extra-secret'])assert.equal(serialized.includes(secret),false);
+ assert.equal(redact('{"access_token":"secret123"}').includes('secret123'),false);
+ assert.equal(classify(Error('invalid_scope')).category,'scope');assert.equal(classify(Error('invalid_request redirect_uri')).category,'callback');assert.equal(classify(Error('fetch failed')).category,'network');assert.equal(classify({wpsCode:'403410002',message:'bad type'}).category,'file_type');assert.equal(classify({wpsCode:'429000001',message:'rate limit'}).category,'rate_limit');
+ const scopeError={wpsCode:'400000003',message:"kso: PermissionDenied access_token verify err: invalid_scope The request scopes 'kso.file_search.readwrite or kso.file.search or kso.mcp_yundoc.readwrite or kso.mcp_airpage.readwrite' has not been granted"};
+ const scopeIssue=classify(scopeError);assert.equal(scopeIssue.category,'scope');assert.match(scopeIssue.title,/文件搜索权限/);assert.equal(scopeIssue.requiredScopes.length,4);assert.ok(scopeIssue.actions.some(action=>action.includes('其中一项')));assert.ok(scopeIssue.actions.some(action=>action.includes('重新授权')));
+ const res={};await diagnostics.route({method:'POST'},res,new URL('http://localhost/api/wps/oauth/diagnose'),database(),async()=>{},async()=>({}),(_res,status,data)=>Object.assign(res,{status,data}),deps,actor);assert.equal(res.status,200);assert.equal(res.data.status,'needs_target');
+ await assert.rejects(diagnostics.route({method:'POST'},res,new URL('http://localhost/api/wps/oauth/diagnose'),{},async()=>{},async()=>({}),()=>{},deps,null),/请先登录/);
+ console.log('PASS: WPS 五步诊断、服务权益与共享权限区分、授权未验证状态、空表、单行抽查、只读边界、错误分步定位和密钥/内容隔离。');
+}
+main().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>global.fetch=originalFetch);

@@ -1,7 +1,7 @@
 // Operational controls share the existing API, role checks and modal styling.
 const opsStatus={preparing:'准备发送',running:'发送中',success:'已送达',failed:'失败',unknown:'待确认'};
 const opsTime=value=>value?new Date(value).toLocaleString('zh-CN',{timeZone:state.settings.timezone||'Asia/Shanghai'}):'—';
-const opsAdmin=()=>['superadmin','admin'].includes(currentUser?.role);
+const opsAdmin=()=>['superadmin','admin'].includes(currentUser?.role)||['owner','admin'].includes(currentUser?.workspaceRole);
 async function opsAction(button,action){button.disabled=true;try{await action();}catch(e){say(e.message);}finally{button.disabled=false;}}
 function opsConfirm(title,text,action){
  const d=dialog(title,`<p>${h(text)}</p><p data-error role="alert"></p><div class="tool-actions"><button class="primary-button" data-confirm>确认操作</button><button class="secondary-button" data-cancel>取消</button></div>`);
@@ -14,14 +14,16 @@ accountPanel=async function(){
  const forced=currentUser?.mustChangePassword;
  const d=dialog(forced?'设置你的新密码':'账户与登录设备',`<div data-account-dialog><p>${h(currentUser?.email)} · ${h(roles[currentUser?.role])}</p>
  ${forced?'<p class="ops-notice">管理员已重置密码。请用临时密码完成修改后继续使用。</p>':''}
+ ${forced?'':`<section class="ops-section"><h3>个人资料</h3><form data-profile-form><label class="field-label">显示名称<input name="name" maxlength="60" value="${h(currentUser?.name||'')}" autocomplete="nickname" required></label><label class="field-label">登录邮箱<input name="email" type="email" maxlength="254" value="${h(currentUser?.email||'')}" autocomplete="email" required></label><label class="field-label" data-email-password hidden>当前密码（更改登录邮箱时需要）<input name="password" type="password" autocomplete="current-password" maxlength="128"></label><p class="ops-muted">名称会显示在工作空间中。更改登录邮箱后，其他设备会退出。</p><p data-error role="alert"></p><button class="primary-button" type="submit">保存个人资料</button></form></section>`}
  <details class="ops-section" ${forced?'open':''}><summary>修改密码</summary><form>
  <label class="field-label">${forced?'临时密码':'原密码'}<input name="oldPassword" type="password" autocomplete="current-password" maxlength="128" required></label>
  <label class="field-label">新密码<input name="password" type="password" autocomplete="new-password" minlength="6" maxlength="128" required></label>
  <label class="field-label">确认新密码<input name="confirm" type="password" autocomplete="new-password" minlength="6" maxlength="128" required></label>
  <p data-error role="alert"></p><button class="primary-button">修改并重新登录</button></form></details>
- ${forced?'':'<section class="ops-section"><h3>登录设备</h3><p class="ops-muted">登录有效期为8小时；服务重启后保留有效登录。最多保留10个设备。</p><div data-devices>正在加载…</div><button class="secondary-button" data-revoke-others>退出其他设备</button></section>'}
+ ${forced?'':'<section class="ops-section"><h3>登录设备</h3><p class="ops-muted">登录有效期为30天；服务重启后保留有效登录。最多保留10个设备。</p><div data-devices>正在加载…</div><button class="secondary-button" data-revoke-others>退出其他设备</button></section>'}
  <button class="secondary-button" data-logout>退出当前账户</button></div>`);
- d.querySelector('form').onsubmit=async e=>{
+ if(!forced){const profile=d.querySelector('[data-profile-form]'),emailInput=profile.elements.email,passwordLabel=profile.querySelector('[data-email-password]');const syncEmailPassword=()=>{const changed=emailInput.value.trim().toLowerCase()!==currentUser.email;passwordLabel.hidden=!changed;profile.elements.password.required=changed;};emailInput.addEventListener('input',syncEmailPassword);profile.onsubmit=async e=>{e.preventDefault();const button=profile.querySelector('[type=submit]'),error=profile.querySelector('[data-error]');error.textContent='';await opsAction(button,async()=>{try{const result=await api('/auth/profile',{method:'PUT',body:JSON.stringify({name:profile.elements.name.value,email:emailInput.value,password:profile.elements.password.value})});currentUser=result.user;updateAccount();d.querySelector('[data-account-dialog]>p').textContent=currentUser.email+' · '+(roles[currentUser.role]||'成员');profile.elements.password.value='';syncEmailPassword();const welcome=page.querySelector('.welcome-row h1');if(welcome)welcome.textContent=OfficeHubMessage.context(new Date(),state.settings.timezone||'Asia/Shanghai')['问候语']+'，'+currentUser.name;say('个人资料已保存');}catch(err){error.textContent=err.message;}});};}
+ d.querySelector('details.ops-section form').onsubmit=async e=>{
   e.preventDefault();const form=e.target,error=form.querySelector('[data-error]');
   if(form.elements.password.value!==form.elements.confirm.value){error.textContent='两次输入的新密码不一致';return;}
   await opsAction(form.querySelector('button'),async()=>{try{await api('/auth/password',{method:'POST',body:JSON.stringify({oldPassword:form.elements.oldPassword.value,password:form.elements.password.value})});location.reload();}catch(err){error.textContent=err.message;}});

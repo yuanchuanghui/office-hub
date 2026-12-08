@@ -11,7 +11,7 @@ async function boot(){
 async function stop(){if(!child||child.exitCode!==null)return;const done=new Promise(r=>child.once('exit',r));child.kill('SIGKILL');await done;}
 async function call(url,method='GET',body,cookie=ownerCookie,headers={}){
  const r=await fetch(base+url,{method,headers:{...(cookie?{cookie}:{}),'content-type':'application/json',...headers},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(10000)});
- return {status:r.status,data:await r.json(),cookie:r.headers.get('set-cookie')?.split(';')[0]};
+ return {status:r.status,data:await r.json(),cookie:r.headers.get('set-cookie')?.split(';')[0],setCookie:r.headers.get('set-cookie')};
 }
 async function ok(url,method='GET',body,cookie=ownerCookie,headers={}){const r=await call(url,method,body,cookie,headers);assert(r.status>=200&&r.status<300,JSON.stringify(r));return r.data;}
 function outgoing(){try{return fs.readFileSync(path.join(dir,'outgoing-test-only.log'),'utf8').trim().split('\n');}catch{return [];}}
@@ -20,6 +20,9 @@ async function waitFor(test){for(let i=0;i<150;i++){if(await test())return;await
  port=await freePort();base='http://127.0.0.1:'+port+'/api';await boot();
  const owner=await call('/auth/register','POST',{email:'owner@test.invalid',password:'123456'},null);assert.equal(owner.status,200);ownerCookie=owner.cookie;
  const persisted=JSON.parse(fs.readFileSync(path.join(dir,'officehub.json')));
+ assert.match(owner.setCookie,/Max-Age=2592000(?:;|$)/);
+ assert.match(owner.setCookie,/HttpOnly/);assert.match(owner.setCookie,/SameSite=Strict/);
+ assert.equal(persisted.sessions[0].until-Date.parse(persisted.sessions[0].createdAt),30*24*60*60*1000);
  assert(persisted.sessions[0].tokenHash);assert(!JSON.stringify(persisted).includes(ownerCookie.split('=')[1]));
  await stop();await boot();assert.equal((await ok('/auth/me')).user.id,owner.data.user.id,'session survives restart');
  const other=await call('/auth/login','POST',{email:'owner@test.invalid',password:'123456'},null);
@@ -39,7 +42,8 @@ async function waitFor(test){for(let i=0;i<150;i++){if(await test())return;await
  await ok('/auth/password','POST',{oldPassword:'654321',password:'newpass6'},temporary.cookie);
  assert.equal((await call('/state','GET',undefined,temporary.cookie)).status,401);
  const updated=await call('/auth/login','POST',{email:member.email,password:'newpass6'},null);
- assert(!updated.data.user.mustChangePassword);assert.equal((await call('/recovery','GET',undefined,updated.cookie)).status,403);
+ assert(!updated.data.user.mustChangePassword);assert.equal((await call('/recovery','GET',undefined,updated.cookie)).status,200);
+ assert.equal((await call('/recovery','GET',undefined,updated.cookie,{'x-officehub-workspace':'default'})).status,403);
  const audit=await ok('/audit');assert(audit.items.some(a=>a.action==='password.reset'));assert(!JSON.stringify(audit).includes('654321'));
  console.log('PASS: hashed persistent sessions, device revoke, permission revoke, reset and forced password change, role isolation and audit.');
  const webhook='https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=isolated-test';

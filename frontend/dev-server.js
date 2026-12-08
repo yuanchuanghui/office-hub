@@ -11,7 +11,7 @@ const server = http.createServer((req, res) => {
   try { pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname); }
   catch { res.writeHead(400); return res.end('Invalid URL'); }
   if (pathname.startsWith('/api/')) {
-    const headers = {...req.headers, host:backend.host};
+    const headers = {...req.headers, host:backend.host, 'x-forwarded-host':req.headers.host, 'x-forwarded-proto':'http'};
     // Same-origin browser requests are forwarded to the matching backend origin.
     if(headers.origin === `http://${req.headers.host}`) headers.origin = backend.origin;
     const upstream = http.request({hostname:backend.hostname, port:backend.port || 80, path:req.url, method:req.method, headers}, response => {
@@ -23,8 +23,8 @@ const server = http.createServer((req, res) => {
     req.pipe(upstream); return;
   }
   if(!['GET','HEAD'].includes(req.method)){res.writeHead(405);return res.end();}
-  const file = pathname === '/message.js' ? path.resolve(__dirname,'../shared/message.js') : path.resolve(publicDir, '.'+(pathname==='/'?'/index.html':pathname));
-  if(pathname!=='/message.js'&&!file.startsWith(publicDir+path.sep)){res.writeHead(403);return res.end();}
+  const file = ['/message.js','/table-rules.js'].includes(pathname) ? path.resolve(__dirname,'../shared/'+pathname.slice(1)) : path.resolve(publicDir, '.'+(pathname==='/'?'/index.html':pathname));
+  if(!['/message.js','/table-rules.js'].includes(pathname)&&!file.startsWith(publicDir+path.sep)){res.writeHead(403);return res.end();}
   fs.readFile(file,(err, data) => {
     if(res.destroyed)return;
     if(err){res.writeHead(404);return res.end('Not found');}
