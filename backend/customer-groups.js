@@ -27,11 +27,12 @@ module.exports=function customerGroups(ctx){
   return data;
  }
  async function token(c){
-  const cached=tokens.get(c.id);if(cached&&cached.until>Date.now())return cached.value;
+  const cacheKey=JSON.stringify([c.id,c.corpId,'customer_app',crypto.createHash('sha256').update(ctx.decrypt(c.secret)).digest('hex')]);
+  const cached=tokens.get(cacheKey);if(cached&&cached.until>Date.now())return cached.value;
   const secret=ctx.decrypt(c.secret),endpoint='gettoken?corpid='+encodeURIComponent(c.corpId)+'&corpsecret='+encodeURIComponent(secret);
   const data=await http(endpoint);
   if(!data.access_token)throw fail('未获取到接口凭证');
-  tokens.set(c.id,{value:data.access_token,until:Date.now()+Math.max(60,(data.expires_in||7200)-120)*1000});return data.access_token;
+  tokens.set(cacheKey,{value:data.access_token,until:Date.now()+Math.max(60,(data.expires_in||7200)-120)*1000});return data.access_token;
  }
  async function call(c,path,body){return http('externalcontact/'+path,await token(c),body);}
  async function pages(c,path,body,key){
@@ -85,7 +86,7 @@ module.exports=function customerGroups(ctx){
   if(p[0]==='connections'&&method==='POST'&&!p[1]){
    const d=await body(req);if(!String(d.name||'').trim()||!/^ww[\w-]+$/.test(d.corpId||'')||typeof d.secret!=='string'||!d.secret.trim())throw fail('请填写连接名称、企业ID和有效Secret');
    const c={id:crypto.randomUUID(),name:String(d.name).trim().slice(0,60),corpId:d.corpId,secret:ctx.encrypt(d.secret.trim()),groups:[]};
-   try{await token(c);await sync(c);}catch(e){tokens.delete(c.id);throw e;}
+   try{await token(c);await sync(c);}catch(e){for(const key of tokens.keys())if(JSON.parse(key)[0]===c.id)tokens.delete(key);throw e;}
    c.verifiedAt=new Date().toISOString();db.customerConnections.push(c);accounts.audit(db,req,actor,'customer.connect',c.id);await ctx.save();reply(res,201,safe(c));return true;
   }
   if(p[0]==='connections'&&p[2]==='sync'&&method==='POST'){
@@ -93,7 +94,7 @@ module.exports=function customerGroups(ctx){
   }
   if(p[0]==='connections'&&p[1]&&method==='DELETE'){
    if(db.customerPlans.some(f=>f.connectionId===p[1])||db.customerRuns.some(r=>r.connectionId===p[1]))throw fail('已有计划或历史记录使用此连接，请保留连接用于查询',409);
-   db.customerConnections=db.customerConnections.filter(c=>c.id!==p[1]);tokens.delete(p[1]);await ctx.save();reply(res,200,{ok:true});return true;
+   db.customerConnections=db.customerConnections.filter(c=>c.id!==p[1]);for(const key of tokens.keys())if(JSON.parse(key)[0]===p[1])tokens.delete(key);await ctx.save();reply(res,200,{ok:true});return true;
   }
   if(p[0]==='plans'&&['POST','PUT'].includes(method)&&!p[2]){
    const d=await body(req),old=p[1]?db.customerPlans.find(p=>p.id===p[1]):null;

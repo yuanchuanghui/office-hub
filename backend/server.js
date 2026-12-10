@@ -70,7 +70,7 @@ function decrypt(value) {
   return Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]).toString('utf8');
 }
 const wpsOAuthDeps = { encrypt, decrypt, resolveWpsToken: accountId => wpsOAuth.validToken(db, accountId, saveDb, wpsOAuthDeps) };
-const archive=archiveModule.create({db,save:saveDb,encrypt,decrypt,dataDir:DATA_DIR,context:workspaces.context});
+const archive=archiveModule.create({db,save:saveDb,encrypt,decrypt,dataDir:DATA_DIR,context:workspaces.context,readArchiveConfig:id=>storage.readArchiveConfig(id),storageInfo:options=>storage.archiveStorageInfo(options)});
 const id = () => crypto.randomUUID();
 const safeChannel = c => ({ id:c.id, name:c.name, groupId:c.groupId || null, groupName:db.channelGroups?.find(g=>g.id===c.groupId)?.name || '未分组', createdAt:c.createdAt, provider:decrypt(c.secret).includes('open.feishu.cn')?'feishu':'wecom', status:c.status || 'unverified', verifiedAt:c.verifiedAt || null, lastError:c.lastError || null, webhookMask:decrypt(c.secret).includes('open.feishu.cn' ) ? 'https://open.feishu.cn/open-apis/bot/v2/hook/••••' : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=••••••••' });
 const safeFlow = f => ({ ...f, groupName:db.flowGroups?.find(g=>g.id===f.groupId)?.name || '未分组', channelName:db.channels.find(c=>c.id===f.channelId)?.name || '已删除的连接', eventToken: undefined });
@@ -104,7 +104,7 @@ function sendJson(res, status, data, req) {
   res.writeHead(status, headers); res.end(JSON.stringify(data));
 }
 async function bodyJson(req) {
-  const bodyLimit=/^\/api\/tables(?:[/?]|$)/.test(req.url||'')?MAX_BODY:3_000_000;
+  const bodyLimit=/^\/api\/tables(?:[/?]|$)/.test(req.url||'')?MAX_BODY:/^\/api\/wecom-archive\/local\/import(?:\?|$)/.test(req.url||'')?25_000_000:3_000_000;
   if(Number(req.headers['content-length'])>bodyLimit)throw Object.assign(Error('请求内容过大'),{statusCode:413});
   const chunks=[];let size=0;
   for await(const chunk of req){size+=chunk.length;if(size>bodyLimit)throw Object.assign(Error('请求内容过大'),{statusCode:413});chunks.push(chunk);}
@@ -243,7 +243,7 @@ async function recoveryRoutes(req,res,url) {
 }
 async function api(req,res,url) {
   res._officehubRequest = req;
-  if(url.pathname==='/api/health')return sendJson(res,(storage.lastError||recovering)?503:200,{ok:!recovering&&!storage.lastError,ready:ready&&!recovering&&!storage.lastError,version:3,storage:storage.driver,timezone:db.settings.timezone,pendingJobs:db.jobs.filter(j=>j.status==='pending').length});
+  if(url.pathname==='/api/health')return sendJson(res,(storage.lastError||recovering)?503:200,{ok:!recovering&&!storage.lastError,ready:ready&&!recovering&&!storage.lastError,version:3,archiveBuild:archiveModule.release,storage:storage.driver,timezone:db.settings.timezone,pendingJobs:db.jobs.filter(j=>j.status==='pending').length});
   await cleanupTrash();
   const method=req.method, parts=url.pathname.split('/').filter(Boolean).slice(1);
   if(parts[0]==='flows'&&parts[2]==='event-token'&&method==='GET') {if(accounts.user(req,db)?.role==='viewer')return sendJson(res,403,{error:'只读成员无法获取触发密钥'});const f=db.flows.find(f=>f.id===parts[1]&&!f.deletedAt&&f.trigger==='event');return sendJson(res,f?200:404,f?{token:f.eventToken}:{error:'事件流程不存在'});}
@@ -471,7 +471,7 @@ async function handleRequest(req,res){
   }
   if(process.env.OFFICEHUB_SERVE_FRONTEND!=='true'){res.writeHead(404);return res.end('OfficeHub API server. Open the frontend on port 5173.');}
   const pathname=url.pathname==='/'?'/index.html':decodeURIComponent(url.pathname);
-  if(!['/index.html','/app.js','/message.js','/styles.css','/triggers.css','/modules.css','/connection.css','/readability.css','/workspace.js','/workspace.css','/workspace-access.js','/workspace-access.css','/authentication.js','/trigger-guide.js','/inspection-ui.js','/operations.js','/operations.css','/admin.js','/admin.css','/customer-ui.js','/customer-ui.css','/navigation.js','/navigation.css','/wps-manager.js','/wps-manager.css','/table-workflows.js','/table-workflows.css','/table-rules.js','/archive-ui.js','/archive.css'].includes(pathname)){res.writeHead(404);return res.end('Not found')}
+  if(!['/index.html','/app.js','/message.js','/styles.css','/triggers.css','/modules.css','/connection.css','/readability.css','/workspace.js','/workspace.css','/workspace-access.js','/workspace-access.css','/authentication.js','/trigger-guide.js','/inspection-ui.js','/operations.js','/operations.css','/admin.js','/admin.css','/customer-ui.js','/customer-ui.css','/navigation.js','/navigation.css','/wps-manager.js','/wps-manager.css','/table-workflows.js','/table-workflows.css','/table-rules.js','/archive-ui.js','/archive-operations-ui.js','/archive.css'].includes(pathname)){res.writeHead(404);return res.end('Not found')}
   const target=['/message.js','/table-rules.js'].includes(pathname)?path.join(ROOT,'shared',pathname.slice(1)):path.resolve(PUBLIC_DIR,`.${pathname}`);
   if(!['/message.js','/table-rules.js'].includes(pathname)&&!target.startsWith(PUBLIC_DIR+path.sep)){res.writeHead(403);return res.end('Forbidden')}
   fs.readFile(target,(err,buf)=>{if(res.destroyed||res.writableEnded)return;if(err){res.writeHead(404);return res.end('Not found')}res.writeHead(200,{'content-type':MIME[path.extname(target)]||'application/octet-stream','cache-control':'no-store','x-content-type-options':'nosniff','x-frame-options':'DENY'});res.end(buf)});
@@ -527,9 +527,10 @@ async function start() {
     workspaceHolder.value = await storage.init();
     workspaces.ensure(db);
     accounts.upgradeOwner(db);
-    for(const w of db.workspaces){await workspaces.context.run(w.id,()=>{
+    for(const w of db.workspaces){await workspaces.context.run(w.id,async()=>{
       for(const group of new Set(db.flows.filter(flow=>!flow.deletedAt).map(flow=>flow.groupId||null)))normalizeFlowOrders(group);
       recoverInterrupted();
+      await archive.initialize();
     });}
     await saveDb();
     ready = true;

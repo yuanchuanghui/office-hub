@@ -2,7 +2,7 @@ const crypto=require('node:crypto');
 const {AsyncLocalStorage}=require('node:async_hooks');
 const {defaults}=require('./storage');
 const context=new AsyncLocalStorage();
-const scoped=new Set(['channels','channelGroups','flowGroups','flows','runs','meetings','docs','tables','inspections','inspectionRuns','reminderDeliveries','tableBots','tableChatRules','tableChatJobs','wpsAuthorizations','wpsOAuthStates','settings','jobs','alerts','customerConnections','customerPlans','customerRuns','wecomArchiveMembers','wecomArchiveContacts','wecomArchiveConversations','wecomArchiveMessages','wecomArchiveMedia','wecomArchiveSyncLogs','wecomArchiveAuditLogs','wecomArchivePermissions','details']);
+const scoped=new Set(['channels','channelGroups','flowGroups','flows','runs','meetings','docs','tables','inspections','inspectionRuns','reminderDeliveries','tableBots','tableChatRules','tableChatJobs','wpsAuthorizations','wpsOAuthStates','settings','jobs','alerts','customerConnections','customerPlans','customerRuns','wecomArchiveMembers','wecomArchiveContacts','wecomArchiveConversations','wecomArchiveMessages','wecomArchiveMedia','wecomArchiveSyncLogs','wecomArchiveAuditLogs','wecomArchivePermissions','wecomArchiveRelations','wecomArchiveGroups','wecomArchiveIdentityTasks','wecomArchiveNameHistory','wecomArchiveMessageIndex','wecomArchiveGroupMembers','details']);
 const fail=(message,statusCode=403)=>Object.assign(Error(message),{statusCode});
 function emptyData(){const base=defaults();return Object.fromEntries([...scoped].map(key=>[key,key==='details'?{}:base[key]]));}
 function ensure(root){

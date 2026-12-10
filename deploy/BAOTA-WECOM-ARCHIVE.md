@@ -1,6 +1,24 @@
 # OfficeHub 企业微信会话存档部署与验收
 
-此模块使用企业微信官方会话存档 **Finance C SDK**。项目内的 `scripts/wecom-archive-sdk.py` 仅通过 `ctypes` 调用官方 `.so`，不包含 SDK 文件，也不提供虚构的生产聊天数据。开通版本、成员范围、调用 IP、公钥和 Secret 以企业微信管理后台实际显示为准。[官方开发文档](https://developer.work.weixin.qq.com/document/path/91774)。
+## 2026-12-09 成员同步专项修复
+
+成员同步默认 POST `/cgi-bin/msgaudit/get_permit_user_list`，请求体为 `{}`。接口配置的“存档版本”可选择全部、办公版（1）、服务版（2）、企业版（3），只请求所选版本；301052 仅提示该版本未开通，不修改服务过期状态、密钥或游标。按 UserID 去重；版本过滤查询保留其他历史成员，全部版本下不再授权的成员标记为历史。通讯录权限失败只影响姓名和部门补充。
+
+新增“分项连接检测”，分别实际检测存档 Secret 的 AccessToken、成员接口、通讯录、客户联系、SDK 初始化、GetChatData 和真实消息解密；没有消息时解密为待验证，不显示成功。检测不推进游标、不保存聊天正文。媒体和后台自动同步需在目标服务器使用已授权真实消息另行验收，SDK 未安装时不会宣称成功。
+
+本次修改：`backend/wecom-archive.js`、`frontend/public/archive-ui.js`、`frontend/public/index.html`；验证脚本位于 `tests/test-archive-members.cjs`、`tests/test-archive-config-browser.cjs`、`tests/test-wecom-archive-http.cjs`，并更新测试入口及打包脚本。包内包含完整前端源文件和测试；安装包不会携带本机账号或密钥。成员接口不要求 SDK；消息拉取及媒体仍需要服务器安装官方 SDK。
+
+## 默认本地存档
+
+OfficeHub 现在默认使用本地导入模式，要求 Node.js 24 或以上。此模式不需要企业微信 SDK、Secret、公钥、回调或公网地址。进入「会话存档 → 接口配置 → 本地存档」，上传 JSON 或 CSV 文件；页面其余会话列表、搜索、统计、导出和权限沿用原有功能。JSON 可直接是消息数组，也可为 `{ "messages": [...] }`；每条支持 `messageId`、`conversation`、`sender`、`time`、`content`、`type`、`customer`、`kind`。CSV 表头可用「会话、发送人、发送时间、内容、客户」或对应英文列。`messageId` 相同或消息内容、发送人、会话及时间相同会自动去重。JSON 消息可携带 `attachments:[{"filename":"图.png","mime":"image/png","data":"<base64>"}]`；大附件可先导入消息，再打开消息点击「添加附件」上传，单个附件上限 100 MB。
+
+导入记录保存在当前 OfficeHub 运行设备的 `DATA_DIR/archive-local/<工作空间哈希>.sqlite`，附件加密保存在旁边的 `<工作空间哈希>-media/`；本机运行即保存到电脑，宝塔运行即保存到服务器。消息内容、联系人名称和附件内容由现有 `.encryption-key` 加密。备份时同时保存 `archive-local`、`.encryption-key` 和原有 `officehub.json` 或 MySQL 数据库。SQLite 使用 WAL，运行中备份须使用 SQLite 在线备份或先停止 OfficeHub 并连同 `-wal` 文件复制。手动清理和保留天数同样适用于本地消息。企业微信官方同步是独立可选项；切换模式不会删除本地或官方数据。
+
+## 企业微信官方同步（可选）
+
+开启企业微信官方同步时使用 **Finance C SDK**。项目内的 `scripts/wecom-archive-sdk.py` 仅通过 `ctypes` 调用官方 `.so`，不包含 SDK 文件，也不提供虚构的生产聊天数据。开通版本、成员范围、调用 IP、公钥和 Secret 以企业微信管理后台实际显示为准。[官方开发文档](https://developer.work.weixin.qq.com/document/path/91774)。
+
+「接口配置」可设置 1–3650 天的保留期限，也可开启「仅查看文字」。纯文字模式会阻止附件接口读取，并隐藏图片、语音、视频及文件的预览和下载入口；新同步的媒体消息仅保留基础标识。它不会自动删除已有附件。超级管理员可在「手动清理服务器存档」按附件类型、日期和会话预览后批量清理，或在会话页删除整段会话。附件清理会移除附件索引和消息中的附件字段，聊天记录清理会移除消息及关联附件；清理操作记入审计日志，不会影响保存在个人电脑中的副本，也不会重置企业微信同步游标。执行前请先备份服务器数据、MySQL 数据库和 `archive-media` 目录。
 
 ## 1. 部署前备份
 
@@ -17,7 +35,7 @@ node scripts/apply-baota-archive.cjs --source "$PWD" --target /www/wwwroot/offic
 node scripts/apply-baota-archive.cjs --source "$PWD" --target /www/wwwroot/office-hub --apply
 ```
 
-正式执行会先备份目标代码至输出的 `backup` 路径；目标 `data`、数据库和原密钥不被复制覆盖。随后按下文安装依赖并启动宝塔原项目。不要直接把 ZIP 解压到 `frontend/dist`，也不要启动第二份同目录 OfficeHub。
+正式执行会先备份目标代码至输出的 `backup` 路径；目标 `data`、数据库和原密钥不被复制覆盖。随后按下文安装依赖并启动宝塔原项目。纯代码包已包含最新 `frontend/dist`；不要在服务器运行 `npm run build`，以免服务器残留的旧版 `frontend/public` 覆盖新版页面。不要直接把 ZIP 解压到 `frontend/dist`，也不要启动第二份同目录 OfficeHub。
 
 ## 2. 安装服务依赖
 
@@ -35,7 +53,6 @@ python3 --version
 cd /www/wwwroot/office-hub
 export PATH=/www/server/nodejs/v24.16.0/bin:$PATH
 npm ci --omit=dev
-npm run build
 export OFFICEHUB_WECOM_ARCHIVE_SDK=/opt/wecom/libWeWorkFinanceSdk_C.so
 export OFFICEHUB_WECOM_ARCHIVE_PYTHON=python3
 python3 scripts/wecom-archive-sdk.py <<<'{"op":"status"}'

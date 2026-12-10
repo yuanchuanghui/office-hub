@@ -2,7 +2,7 @@
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const {execFileSync}=require('node:child_process');
 const root=path.resolve(__dirname,'..');
-const entries=['backend','shared','scripts','frontend/dist','deploy/migrations','package.json','package-lock.json','deploy/BAOTA-WECOM-ARCHIVE.md'];
+const entries=['backend','shared','scripts','frontend/dist','frontend/public','frontend/dev-server.js','tests','deploy','package.json','package-lock.json','README.md','BAOTA.md','DEPLOY-BAOTA.md','CUSTOMER-GROUPS.md','server.js','start-local.cmd','start-local.ps1','backup.ps1','Dockerfile','docker-compose.yml','Caddyfile.example','.env.example','.dockerignore','.gitignore'];
 function files(dir,prefix=''){return fs.readdirSync(dir,{withFileTypes:true}).flatMap(item=>{if(item.name==='__pycache__'||item.name.endsWith('.pyc'))return [];const rel=path.posix.join(prefix,item.name);return item.isDirectory()?files(path.join(dir,item.name),rel):[rel];});}
 function prepare(){
  execFileSync(process.execPath,[path.join(root,'scripts/build-frontend.js')],{stdio:'ignore'});

@@ -3,10 +3,10 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const DEFAULT_SETTINGS = { company: '栖木科技', timezone: 'Asia/Shanghai' };
-const ARCHIVE_COLLECTIONS={wecomArchiveMembers:'wecom_archive_members',wecomArchiveContacts:'wecom_archive_contacts',wecomArchiveConversations:'wecom_archive_conversations',wecomArchiveMessages:'wecom_archive_messages',wecomArchiveMedia:'wecom_archive_media',wecomArchiveSyncLogs:'wecom_archive_sync_logs',wecomArchiveAuditLogs:'wecom_archive_audit_logs',wecomArchivePermissions:'wecom_archive_permissions'};
+const ARCHIVE_COLLECTIONS={wecomArchiveMembers:'wecom_archive_members',wecomArchiveContacts:'wecom_archive_contacts',wecomArchiveConversations:'wecom_archive_conversations',wecomArchiveMessages:'wecom_archive_messages',wecomArchiveMedia:'wecom_archive_media',wecomArchiveSyncLogs:'wecom_archive_sync_logs',wecomArchiveAuditLogs:'wecom_archive_audit_logs',wecomArchivePermissions:'wecom_archive_permissions',wecomArchiveRelations:'wecom_archive_relations',wecomArchiveGroups:'wecom_archive_groups',wecomArchiveIdentityTasks:'wecom_archive_identity_tasks',wecomArchiveNameHistory:'wecom_archive_name_history',wecomArchiveMessageIndex:'wecom_archive_message_index',wecomArchiveGroupMembers:'wecom_archive_group_members'};
 
 function defaults() {
-  return { channels: [], channelGroups: [], flowGroups: [], flows: [], runs: [], meetings: [], docs: [], tables: [], inspections: [], inspectionRuns: [], reminderDeliveries: [], tableBots: [], tableChatRules: [], tableChatJobs: [], wpsAuthorizations: [], wpsOAuthStates: [], wecomArchiveMembers: [], wecomArchiveContacts: [], wecomArchiveConversations: [], wecomArchiveMessages: [], wecomArchiveMedia: [], wecomArchiveSyncLogs: [], wecomArchiveAuditLogs: [], wecomArchivePermissions: [], workspaces: [], settings: { ...DEFAULT_SETTINGS }, jobs: [], alerts: [] };
+  return { channels: [], channelGroups: [], flowGroups: [], flows: [], runs: [], meetings: [], docs: [], tables: [], inspections: [], inspectionRuns: [], reminderDeliveries: [], tableBots: [], tableChatRules: [], tableChatJobs: [], wpsAuthorizations: [], wpsOAuthStates: [], wecomArchiveMembers: [], wecomArchiveContacts: [], wecomArchiveConversations: [], wecomArchiveMessages: [], wecomArchiveMedia: [], wecomArchiveSyncLogs: [], wecomArchiveAuditLogs: [], wecomArchivePermissions: [], wecomArchiveRelations: [], wecomArchiveGroups: [], wecomArchiveIdentityTasks: [], wecomArchiveNameHistory: [], wecomArchiveMessageIndex: [], wecomArchiveGroupMembers: [], workspaces: [], settings: { ...DEFAULT_SETTINGS }, jobs: [], alerts: [] };
 }
 
 function mergeDefaults(value) {
@@ -31,7 +31,7 @@ function mergeDefaults(value) {
     reminderDeliveries: Array.isArray(value?.reminderDeliveries) ? value.reminderDeliveries : [],
     wpsAuthorizations: Array.isArray(value?.wpsAuthorizations) ? value.wpsAuthorizations : [],
     wpsOAuthStates: Array.isArray(value?.wpsOAuthStates) ? value.wpsOAuthStates : [],
-    ...Object.fromEntries(['wecomArchiveMembers','wecomArchiveContacts','wecomArchiveConversations','wecomArchiveMessages','wecomArchiveMedia','wecomArchiveSyncLogs','wecomArchiveAuditLogs','wecomArchivePermissions'].map(key=>[key,Array.isArray(value?.[key])?value[key]:[]])),
+    ...Object.fromEntries(['wecomArchiveMembers','wecomArchiveContacts','wecomArchiveConversations','wecomArchiveMessages','wecomArchiveMedia','wecomArchiveSyncLogs','wecomArchiveAuditLogs','wecomArchivePermissions','wecomArchiveRelations','wecomArchiveGroups','wecomArchiveIdentityTasks','wecomArchiveNameHistory','wecomArchiveMessageIndex','wecomArchiveGroupMembers'].map(key=>[key,Array.isArray(value?.[key])?value[key]:[]])),
     jobs: Array.isArray(value?.jobs) ? value.jobs : [],
     alerts: Array.isArray(value?.alerts) ? value.alerts : [],
     settings: { ...DEFAULT_SETTINGS, ...(value?.settings || {}) },
@@ -62,6 +62,12 @@ function json(value, fallback) {
 }
 
 const SCHEMA = `
+CREATE TABLE IF NOT EXISTS wecom_archive_group_members (workspace_id VARCHAR(64) NOT NULL, id VARCHAR(191) NOT NULL, payload JSON NOT NULL, PRIMARY KEY(workspace_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS wecom_archive_relations (workspace_id VARCHAR(64) NOT NULL, id VARCHAR(191) NOT NULL, payload JSON NOT NULL, PRIMARY KEY(workspace_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS wecom_archive_groups (workspace_id VARCHAR(64) NOT NULL, id VARCHAR(191) NOT NULL, payload JSON NOT NULL, PRIMARY KEY(workspace_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS wecom_archive_identity_tasks (workspace_id VARCHAR(64) NOT NULL, id VARCHAR(191) NOT NULL, payload JSON NOT NULL, PRIMARY KEY(workspace_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS wecom_archive_name_history (workspace_id VARCHAR(64) NOT NULL, id VARCHAR(191) NOT NULL, payload JSON NOT NULL, PRIMARY KEY(workspace_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS wecom_archive_message_index (workspace_id VARCHAR(64) NOT NULL, id VARCHAR(191) NOT NULL, payload JSON NOT NULL, PRIMARY KEY(workspace_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS officehub_entities (kind VARCHAR(32) NOT NULL, id VARCHAR(191) NOT NULL, payload JSON NOT NULL, PRIMARY KEY(kind,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS wecom_archive_config (workspace_id VARCHAR(64) PRIMARY KEY, payload JSON NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS wecom_archive_sync_state (workspace_id VARCHAR(64) PRIMARY KEY, payload JSON NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -221,11 +227,11 @@ async function mysqlLoad(pool) {
   delete db.flowCounters;
   if (migrated) {
     const flowsById=new Map(db.flows.map(f=>[f.id,f])),jobsById=new Map(db.jobs.map(j=>[j.id,j])),runsById=new Map(db.runs.map(r=>[r.id,r]));
-    for (const key of ['accounts','workspaces','tables','inspections','inspectionRuns','reminderDeliveries','tableBots','tableChatRules','tableChatJobs','wpsAuthorizations','wpsOAuthStates','channelGroups','flowGroups','sessions','audit','customerConnections','customerPlans','customerRuns','wecomArchiveMembers','wecomArchiveContacts','wecomArchiveConversations','wecomArchiveMessages','wecomArchiveMedia','wecomArchiveSyncLogs','wecomArchiveAuditLogs','wecomArchivePermissions']) db[key] = [];
+    for (const key of ['accounts','workspaces','tables','inspections','inspectionRuns','reminderDeliveries','tableBots','tableChatRules','tableChatJobs','wpsAuthorizations','wpsOAuthStates','channelGroups','flowGroups','sessions','audit','customerConnections','customerPlans','customerRuns','wecomArchiveMembers','wecomArchiveContacts','wecomArchiveConversations','wecomArchiveMessages','wecomArchiveMedia','wecomArchiveSyncLogs','wecomArchiveAuditLogs','wecomArchivePermissions','wecomArchiveRelations','wecomArchiveGroups','wecomArchiveIdentityTasks','wecomArchiveNameHistory','wecomArchiveMessageIndex','wecomArchiveGroupMembers']) db[key] = [];
     db.details = {};
     for (const row of entities) {
       const value = json(row.payload, {});
-      if (['accounts','workspaces','tables','inspections','inspectionRuns','reminderDeliveries','tableBots','tableChatRules','tableChatJobs','wpsAuthorizations','wpsOAuthStates','channelGroups','flowGroups','sessions','audit','customerConnections','customerPlans','customerRuns','wecomArchiveMembers','wecomArchiveContacts','wecomArchiveConversations','wecomArchiveMessages','wecomArchiveMedia','wecomArchiveSyncLogs','wecomArchiveAuditLogs','wecomArchivePermissions'].includes(row.kind)) db[row.kind].push(value);
+      if (['accounts','workspaces','tables','inspections','inspectionRuns','reminderDeliveries','tableBots','tableChatRules','tableChatJobs','wpsAuthorizations','wpsOAuthStates','channelGroups','flowGroups','sessions','audit','customerConnections','customerPlans','customerRuns','wecomArchiveMembers','wecomArchiveContacts','wecomArchiveConversations','wecomArchiveMessages','wecomArchiveMedia','wecomArchiveSyncLogs','wecomArchiveAuditLogs','wecomArchivePermissions','wecomArchiveRelations','wecomArchiveGroups','wecomArchiveIdentityTasks','wecomArchiveNameHistory','wecomArchiveMessageIndex','wecomArchiveGroupMembers'].includes(row.kind)) db[row.kind].push(value);
       if (row.kind === 'details') db.details[row.id] = value;
       if (row.kind === 'flowMeta') { const flow=flowsById.get(row.id); if(flow)Object.assign(flow,value); }
       if (row.kind === 'jobMeta') { const job=jobsById.get(row.id); if(job)Object.assign(job,value); }
@@ -374,6 +380,24 @@ class Storage {
     this.queue = Promise.resolve();
     this.lastError = null;
   }
+  async readArchiveConfig(workspaceId) {
+    await this.queue;
+    if (this.lastError) throw Error('存储已暂停写入');
+    if (this.driver === 'mysql') {
+      const [rows] = await this.pool.execute('SELECT payload FROM wecom_archive_config WHERE workspace_id=?',[workspaceId]);
+      if (!rows.length) return {};
+      return typeof rows[0].payload === 'string' ? JSON.parse(rows[0].payload) : rows[0].payload;
+    }
+    const root = JSON.parse(await fs.promises.readFile(this.file,'utf8'));
+    const space = workspaceId === 'default' ? root : root.workspaces?.find(w=>w.id===workspaceId)?.data;
+    return space?.details?.wecomArchive || {};
+  }
+  async archiveStorageInfo({includeDatabase=false}={}){
+    const result={driver:this.driver,file:this.file};if(this.driver!=='mysql')return result;
+    if(includeDatabase){result.host=process.env.MYSQL_HOST;result.port=Number(process.env.MYSQL_PORT||3306);result.database=process.env.MYSQL_DATABASE;
+      try{const names=[...Object.values(ARCHIVE_COLLECTIONS),'wecom_archive_config','wecom_archive_sync_state'];const [tables]=await this.pool.query('SELECT TABLE_NAME AS tableName, DATA_LENGTH AS dataBytes, INDEX_LENGTH AS indexBytes FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('+names.map(()=>'?').join(',')+')',names);result.tables=tables.map(x=>({tableName:x.tableName,dataBytes:Number(x.dataBytes||0),indexBytes:Number(x.indexBytes||0)}));}catch{result.allocationError='数据库未返回共享表分配量；逻辑记录及磁盘文件统计仍可查看';}}
+    return result;
+  }
   async init() {
     fs.mkdirSync(this.dataDir, { recursive: true });
     if (this.driver !== 'mysql') {
@@ -421,7 +445,12 @@ class Storage {
       const temp=this.file+'.tmp';let fd;
       try { fd=fs.openSync(temp,'w',0o600);fs.writeFileSync(fd,JSON.stringify(snapshot,null,2));fs.fsyncSync(fd); }
       finally { if(fd!==undefined)fs.closeSync(fd); }
-      fs.renameSync(temp,this.file);
+      // Windows scanners/readers can briefly hold the destination. Retain atomic
+      // replacement and both files on failure; never delete the original to retry.
+      for(let attempt=0;;attempt++){
+        try{fs.renameSync(temp,this.file);break;}
+        catch(error){if(process.platform!=='win32'||!['EPERM','EACCES','EBUSY'].includes(error.code)||attempt>=5)throw error;await new Promise(resolve=>setTimeout(resolve,10*2**attempt));}
+      }
     });
     this.queue=task.catch(error=>{this.lastError=error;console.error(JSON.stringify({level:'error',event:'storage.save_failed',message:'持久化失败，写入和调度已暂停'}));});
     return task;

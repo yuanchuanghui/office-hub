@@ -14,7 +14,7 @@ const vm=require('node:vm');
   });
   const folder=makeFolder();
   const context=vm.createContext({
-    refresh:async()=>{},setInterval:()=>0,currentUser:null,state:{workspaceId:'default'},
+    document:{addEventListener(){}},refresh:async()=>{},setInterval:()=>0,currentUser:null,state:{workspaceId:'default'},
     window:{showDirectoryPicker:async()=>folder},URLSearchParams,Date,Response,Buffer,WritableStream,
     fetch:async url=>{requests.push(url);return url.includes('/media/')||url.includes('/local-media?')?new Response(Buffer.from('attachment'),{status:200,headers:{'content-type':'image/png'}}):new Response('chat csv',{status:200,headers:{'content-type':'text/csv'}});},
     api:async url=>url.includes('/local-pull')?{items:[{seq:'1',status:'ready',raw:{text:{content:'new'}} ,mediaFileIds:['media-1']}],nextCursor:'2',hasMore:false}:{total:1,items:[{mediaIds:['abcd1234']}]},

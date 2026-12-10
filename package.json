@@ -17,7 +17,7 @@
     "migrate": "node scripts/migrate-json-to-mysql.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "dependencies": {
     "@wecom/aibot-node-sdk": "^1.0.7",

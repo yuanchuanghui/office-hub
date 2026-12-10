@@ -4,13 +4,13 @@ const workspaceGroups=[
  {id:'automation',label:'自动化',icon:'⌘',pages:[['automations','任务管理'],['inspections','表格巡检'],['runs','运行记录']]},
  {id:'messaging',label:'消息与连接',icon:'◉',pages:[['channels','内部群与飞书机器人'],['customers','客户群群发']]},
  {id:'office',label:'办公资料',icon:'▤',pages:[['meetings','会议与待办'],['knowledge','知识与文件'],['tables','表格与工具']]},
- {id:'archive',label:'会话存档',icon:'▧',pages:[['archive-overview','会话总览'],['archive-customers','客户会话'],['archive-internal','内部会话'],['archive-groups','群聊会话'],['archive-search','全局搜索'],['archive-members','存档成员'],['archive-stats','数据统计'],['archive-logs','同步日志'],['archive-config','接口配置'],['archive-permissions','权限与审计']]},
+ {id:'archive',label:'会话存档',icon:'▧',pages:[['archive-overview','会话总览'],['archive-customers','客户会话'],['archive-internal','内部会话'],['archive-groups','群聊会话'],['archive-search','全局搜索'],['archive-members','成员与客户同步'],['archive-storage','存储位置与占用'],['archive-health','同步健康总览'],['archive-stats','数据统计'],['archive-logs','同步日志'],['archive-config','接口配置'],['archive-permissions','权限与审计']]},
  {id:'system',label:'设置',icon:'⚙',pages:[['settings','工作空间设置'],['administration','成员与权限']]}
 ];
 const groupLastPage=new Map();
 let archiveAccess=null;
 function groupForPage(name){return workspaceGroups.find(g=>g.pages.some(([p])=>p===name))||workspaceGroups[0];}
-function visibleGroupPages(group){return group.pages.filter(([p])=>group.id==='archive'?(p==='archive-permissions'?!!(archiveAccess?.isSuperadmin||archiveAccess?.scopes?.audit):!!archiveAccess?.scopes?.[p==='archive-config'||p==='archive-logs'?'config':p==='archive-stats'||p==='archive-overview'?'stats':'view']):p==='customers'?opsAdmin():p==='administration'?['superadmin','admin'].includes(currentUser?.role):true);}
+function visibleGroupPages(group){return group.pages.filter(([p])=>group.id==='archive'?(currentUser?.role==='superadmin'||(p==='archive-permissions'?!!(archiveAccess?.isSuperadmin||archiveAccess?.scopes?.audit):!!archiveAccess?.scopes?.[p==='archive-config'||p==='archive-logs'||p==='archive-storage'?'config':p==='archive-stats'||p==='archive-overview'||p==='archive-health'?'stats':'view'])):p==='customers'?opsAdmin():p==='administration'?['superadmin','admin'].includes(currentUser?.role):true);}
 function syncWorkspaceNavigation(){
  const group=groupForPage(currentPage);
  document.querySelectorAll('[data-workspace-group]').forEach(a=>{const selected=a.dataset.workspaceGroup===group.id;a.classList.toggle('active',selected);if(selected)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
@@ -62,16 +62,16 @@ setNav=function(name){
  if(location.hash!=='#'+name)history.replaceState(null,'','#'+name);
 };
 const sidebarLists=[...document.querySelectorAll('.sidebar .nav-list')],mainList=sidebarLists[0];
-function rebuildWorkspaceNav(){mainList.innerHTML=workspaceGroups.filter(g=>g.id!=='archive'||visibleGroupPages(g).length).map(g=>'<a class="nav-item" href="#'+visibleGroupPages(g)[0][0]+'" data-workspace-group="'+g.id+'"><span class="nav-icon">'+g.icon+'</span>'+g.label+'</a>').join('');mainList.querySelectorAll('a').forEach(a=>a.onclick=e=>{e.preventDefault();setNav(a.dataset.workspaceGroup);});syncWorkspaceNavigation();}
+function rebuildWorkspaceNav(){const markup=workspaceGroups.filter(g=>g.id!=='archive'||visibleGroupPages(g).length).map(g=>'<a class="nav-item" href="#'+visibleGroupPages(g)[0][0]+'" data-workspace-group="'+g.id+'"><span class="nav-icon">'+g.icon+'</span>'+g.label+'</a>').join('');if(mainList.dataset.menuMarkup!==markup){mainList.dataset.menuMarkup=markup;mainList.innerHTML=markup;mainList.querySelectorAll('a').forEach(a=>a.onclick=e=>{e.preventDefault();setNav(a.dataset.workspaceGroup);});}syncWorkspaceNavigation();}
 rebuildWorkspaceNav();
 mainList.setAttribute('aria-label','主导航');
 mainList.querySelectorAll('a').forEach(a=>a.onclick=e=>{e.preventDefault();setNav(a.dataset.workspaceGroup);});
-window.setArchiveAccess=value=>{archiveAccess=value;rebuildWorkspaceNav();};
+window.setArchiveAccess=value=>{const changed=JSON.stringify(archiveAccess)!==JSON.stringify(value);archiveAccess=value;rebuildWorkspaceNav();if(changed&&currentPage.startsWith('archive-'))mountWorkspaceTabs();};
 sidebarLists.slice(1).forEach(el=>el.remove());
 document.querySelectorAll('.sidebar .nav-label').forEach((el,i)=>{if(i===0)el.textContent='工作空间';else el.remove();});
 const usersBeforeGrouping=usersPanel;usersPanel=function(){groupLastPage.set('system','administration');const result=usersBeforeGrouping();syncWorkspaceNavigation();return result;};
-function applyWorkspaceHash(){const name=location.hash.slice(1);if(workspaceGroups.some(g=>g.pages.some(([p])=>p===name)))setNav(name);}
+async function applyWorkspaceHash(){const name=location.hash.slice(1);if(!workspaceGroups.some(g=>g.pages.some(([p])=>p===name)))return;if(groupForPage(name).id==='archive'&&!archiveAccess){if(!currentUser){try{currentUser=(await api('/auth/me')).user;}catch{}}if(currentUser)await loadArchiveAccess();}if(location.hash.slice(1)===name)setNav(name);}
 window.addEventListener('hashchange',applyWorkspaceHash);
 syncWorkspaceNavigation();
-if(location.hash)applyWorkspaceHash();else if(currentPage!=='overview')mountWorkspaceTabs();
+if(location.hash)window.addEventListener('DOMContentLoaded',applyWorkspaceHash,{once:true});else if(currentPage!=='overview')mountWorkspaceTabs();
 // OfficeHub frontend.
