@@ -14,6 +14,8 @@ const queryModule=require('./archive-query');
 const retentionModule=require('./archive-retention');
 const healthModule=require('./archive-health');
 const readAuditModule=require('./archive-read-audit');
+const archiveAudio=require('./archive-audio');
+const replyAlertsModule=require('./archive-reply-alerts');
 const {AsyncLocalStorage}=require('node:async_hooks');
 
 const fail=(message,statusCode=400)=>Object.assign(Error(message),{statusCode});
@@ -39,8 +41,14 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
   const allConversations=()=>memo('conversations',()=>[...rows('wecomArchiveConversations').filter(x=>!x.corpId||x.corpId===config().corpId),...local.conversations()]);
   const allContacts=()=>memo('contacts',()=>[...rows('wecomArchiveContacts').filter(x=>!x.corpId||x.corpId===config().corpId),...local.contacts()]);
   const allMedia=()=>memo('media',()=>[...rows('wecomArchiveMedia'),...local.media()]);
+  const conversationGroups=()=>db.details?.wecomArchiveConversationGroups||[];
+  const conversationGroupId=conversation=>conversationGroups().some(group=>group.id===conversation.groupId)?conversation.groupId:null;
   const archiveEnabled=()=>config().archiveEnabled!==false;
   const mediaCacheEnabled=type=>config().mediaCache?.[['image','voice','video'].includes(type)?type:'file']!==false;
+  const mediaEnabled=type=>!textOnly()&&config().mediaEnabled?.[mediaKind(type)]!==false;
+  const mediaRequests=new Map();
+  const conversationEnabled=kind=>config().conversationSync?.[kind]!==false;
+  const dailyConversationEnabled=kind=>conversationEnabled(kind)&&config().dailyConversationSync?.[kind]!==false;
   const mediaKind=type=>['image','voice','video'].includes(type)?type:'file';
   const textOnly=()=>config().textOnly===true;
   const mediaType=type=>['image','voice','video'].includes(type)||['file','emotion'].includes(type);
@@ -72,7 +80,7 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
     const coverage=(key,label,items,recognized)=>({key,label,status:items.length&&items.every(recognized)?'success':'pending',detail:items.filter(recognized).length+' / '+items.length+' 已识别'});
     return [configured('corp','企业ID',!!c.corpId),configured('archive-credential-config','会话存档Secret',!!c.secretEncrypted),configured('app-credential-config','自建应用Secret',credentials.publicView().directory.usable),api('directory','通讯录接口权限'),api('customer','客户联系接口权限'),{key:'permit-sync',label:'存档成员同步',status:s.lastMembersSyncAt?'success':'pending',detail:s.lastMembersSyncAt||'尚未同步'},coverage('employee-names','员工姓名识别',employees,x=>!!memberStatus.displayName(x,identities.open).displayName),coverage('customer-names','客户昵称识别',customers,x=>!!identities.open(x.nameEncrypted)),coverage('group-names','群聊身份识别',groups,x=>!!identities.open(x.nameEncrypted)),api('sdk','SDK初始化'),api('chat','消息拉取'),api('decrypt','消息解密'),{key:'automatic-sync',label:'最近自动同步',status:s.lastIdentityAttemptAt?'success':'pending',detail:s.lastIdentityAttemptAt||'尚未自动同步'}];
   }
-  function safeConfig(req){const c=config(),s=state(),mode=storageMode();return {archiveVersion:c.archiveVersion||'all',corpName:c.corpName||'',corpId:c.corpId||'',egressIp:c.egressIp||'',secretConfigured:!!c.secretEncrypted,appSecretConfigured:credentials.publicView().directory.configured,memberSecretConfigured:credentials.publicView().directory.configured,customerSecretConfigured:!!c.customerSecretEncrypted,customerCredentialSource:c.customerCredentialSource||(c.customerSecretEncrypted?'dedicated':'app'),credentials:credentials.publicView(),tokenConfigured:!!c.tokenEncrypted,aesKeyConfigured:!!c.aesKeyEncrypted,publicKeys:(c.keys||[]).map(k=>({version:k.version,publicKey:k.publicKey})),publicKeyVersion:c.publicKeyVersion||'',intervalSeconds:c.intervalSeconds||60,retentionDays:retention.days(),retentionEnabled:c.retentionEnabled!==false,nextRetentionAt:s.nextRetentionAt||null,capacityWarningPercent:c.capacityWarningPercent||80,capacityCriticalPercent:c.capacityCriticalPercent||90,storageMode:mode,identityAutoSync:c.identityAutoSync!==false,lastIdentitySyncAt:s.lastIdentitySyncAt||null,lastIdentityAttemptAt:s.lastIdentityAttemptAt||null,identityResults:s.identityResults||{},lastMembersSyncAt:s.lastMembersSyncAt||null,autoSync:!!c.autoSync,archiveEnabled:c.archiveEnabled!==false,textOnly:c.textOnly===true,mediaCache:{image:c.mediaCache?.image!==false,voice:c.mediaCache?.voice!==false,video:c.mediaCache?.video!==false,file:c.mediaCache?.file!==false},callbackUrl:`${req.headers['x-forwarded-proto']||'http'}://${req.headers['x-forwarded-host']||req.headers.host}/api/wecom-archive/callback/${encodeURIComponent(workspace())}`,lastSyncAt:s.lastSyncAt||null,lastTestAt:s.lastTestAt||null,cursor:s.cursor||'0',lastError:s.lastError||null,status:mode!=='wecom'?'文件导入模式 · 保存到OfficeHub运行设备':c.archiveEnabled===false?'已暂停新存档':!c.corpId||!c.secretEncrypted||!c.keys?.length?'待配置':s.lastSyncAt?'已同步':s.lastTestAt?'SDK 已初始化':'待测试'};}
+  function safeConfig(req){const c=config(),s=state(),mode=storageMode();return {archiveVersion:c.archiveVersion||'all',corpName:c.corpName||'',corpId:c.corpId||'',egressIp:c.egressIp||'',secretConfigured:!!c.secretEncrypted,appSecretConfigured:credentials.publicView().directory.configured,memberSecretConfigured:credentials.publicView().directory.configured,customerSecretConfigured:!!c.customerSecretEncrypted,customerCredentialSource:c.customerCredentialSource||(c.customerSecretEncrypted?'dedicated':'app'),credentials:credentials.publicView(),tokenConfigured:!!c.tokenEncrypted,aesKeyConfigured:!!c.aesKeyEncrypted,publicKeys:(c.keys||[]).map(k=>({version:k.version,publicKey:k.publicKey})),publicKeyVersion:c.publicKeyVersion||'',conversationSync:Object.fromEntries(['customer','internal','group'].map(kind=>[kind,conversationEnabled(kind)])),dailyConversationSync:Object.fromEntries(['customer','internal','group'].map(kind=>[kind,dailyConversationEnabled(kind)])),lastAttemptAt:s.lastAttemptAt||null,nextSyncAt:c.autoSync&&s.lastAttemptAt?new Date(Date.parse(s.lastAttemptAt)+(c.intervalSeconds||60)*1000).toISOString():null,syncRunning:busy.has(workspace()),reconcilePending:!!s.reconcilePending,lastReconcileAt:s.lastReconcileAt||null,failedMessages:rows('wecomArchiveMessages').filter(m=>m.status==='failed').length,mediaEnabled:Object.fromEntries(['image','voice','video','file'].map(type=>[type,c.mediaEnabled?.[type]!==false])),intervalSeconds:c.intervalSeconds||60,retentionDays:retention.days(),retentionEnabled:c.retentionEnabled!==false,nextRetentionAt:s.nextRetentionAt||null,capacityWarningPercent:c.capacityWarningPercent||80,capacityCriticalPercent:c.capacityCriticalPercent||90,storageMode:mode,identityAutoSync:c.identityAutoSync!==false,lastIdentitySyncAt:s.lastIdentitySyncAt||null,lastIdentityAttemptAt:s.lastIdentityAttemptAt||null,identityResults:s.identityResults||{},lastMembersSyncAt:s.lastMembersSyncAt||null,autoSync:!!c.autoSync,archiveEnabled:c.archiveEnabled!==false,textOnly:c.textOnly===true,mediaCache:{image:c.mediaCache?.image!==false,voice:c.mediaCache?.voice!==false,video:c.mediaCache?.video!==false,file:c.mediaCache?.file!==false},callbackUrl:`${req.headers['x-forwarded-proto']||'http'}://${req.headers['x-forwarded-host']||req.headers.host}/api/wecom-archive/callback/${encodeURIComponent(workspace())}`,lastSyncAt:s.lastSyncAt||null,lastTestAt:s.lastTestAt||null,cursor:s.cursor||'0',lastError:s.lastError||null,status:mode!=='wecom'?'文件导入模式 · 保存到OfficeHub运行设备':c.archiveEnabled===false?'已暂停新存档':!c.corpId||!c.secretEncrypted||!c.keys?.length?'待配置':s.lastSyncAt?'已同步':s.lastTestAt?'SDK 已初始化':'待测试'};}
   async function sdk(op,extra={}){
     if(sdkCall)return sdkCall(op,extra);
     const c=config();if(op!=='status'&&(!c.corpId||!c.secretEncrypted))throw fail('请先配置企业 ID 和会话存档 Secret',409);
@@ -94,7 +102,7 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
   const dailySections=['members','departments','directory','customers','groups','repair','historicalPairs'];
   function dailySettings(){
     const c=config();
-    return {enabled:c.identityAutoSync!==false,sections:dailySections.filter(key=>(c.identityDailySections||dailySections).includes(key))};
+    return {enabled:c.identityAutoSync!==false,sections:dailySections.filter(key=>(c.identityDailySections||dailySections).includes(key)&&(!(key==='groups')||dailyConversationEnabled('group'))&&(!['customers','historicalPairs'].includes(key)||dailyConversationEnabled('customer'))&&(!['directory','departments'].includes(key)||dailyConversationEnabled('customer')||dailyConversationEnabled('internal')))};
   }
   async function checkpoint(){
     const log=jobContext.getStore();
@@ -122,6 +130,7 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
   const queryCustomerCache=new Map();
   function queryCustomer(id){if(identityModule.external(id))return true;const key=workspace()+':'+(config().corpId||''),ref=rows('wecomArchiveContacts'),revision=local.revision();let item=queryCustomerCache.get(key);if(!item||item.ref!==ref||item.length!==ref.length||item.revision!==revision){item={ref,length:ref.length,revision,ids:new Set(allContacts().map(x=>x.id))};queryCustomerCache.set(key,item);}return item.ids.has(id);}
   const messageQuery=queryModule.create({dataDir,workspace,corp:()=>config().corpId||'',token:()=>{const a=rows('wecomArchiveMessages'),b=rows('wecomArchiveMessageIndex'),c=rows('wecomArchiveConversations'),d=rows('wecomArchiveContacts'),g=rows('wecomArchiveGroupMembers');return [a,b,a.length,b.length,local.revision(),config().corpId||'',a.at(-1)?.status,a.at(-1)?.rawEncrypted,c,c.length,d,d.length,g,g.length];},messages:()=>allMessages().map(m=>m.source==='local'?m:identities.originalFields(m)),append:start=>rows('wecomArchiveMessages').slice(start).filter(m=>!m.corpId||m.corpId===config().corpId).map(m=>identities.originalFields(identities.project(m))),conversations:allConversations,isCustomer:queryCustomer});
+  const replyAlerts=replyAlertsModule.create({db,config,state,cycles:filters=>messageQuery.replyCycles(filters),conversations:()=>allConversations().map(c=>({...c,memberId:c.memberId||c.participants?.find(id=>id!==c.customerId&&!queryCustomer(id))})),save,encrypt,decrypt});
   function queryFilters(account,url){
     const get=key=>url?.searchParams.get(key),g=grants(account),all=account?.role==='superadmin'||permissionModule.mode(g)==='all';
     const known=rows('wecomArchiveMembers').filter(m=>!m.corpId||m.corpId===config().corpId);
@@ -361,20 +370,25 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
     const run=async()=>{try{await identitySync(operation,job.id,{memberScope});}catch{}finally{queuedIdentityJobs.delete(w);}};
     setImmediate(()=>{if(context.run)void context.run(w,run);else void run();});return {jobId:job.id,status:'running'};
   }
-  async function ingest(row){
+  async function ingest(row,{saveRecord=save}={}){
     const seq=String(row.seq||'');if(!/^\d+$/.test(seq))throw fail('SDK 返回无效 seq',502);
     let record=rows('wecomArchiveMessages').find(x=>x.seq===seq);
-    if(!record){record={id:id(),seq,publickeyVer:String(row.publickey_ver||''),encryptedKey:row.encrypt_random_key,encryptedPayload:row.encrypt_chat_msg,status:'pending',receivedAt:now()};db.wecomArchiveMessages.push(record);await save();}
+    const fresh=!record;
+    if(!record)record={id:id(),seq,corpId:config().corpId,publickeyVer:String(row.publickey_ver||''),encryptedKey:row.encrypt_random_key,encryptedPayload:row.encrypt_chat_msg,status:'pending',receivedAt:now()};
+    const retain=()=>{if(fresh&&!rows('wecomArchiveMessages').includes(record))db.wecomArchiveMessages.push(record);};
     if(record.status==='ready')return record;
     const key=config().keys?.find(k=>k.version===record.publickeyVer);
-    if(!key){record.status='failed';record.error='缺少公钥版本 '+record.publickeyVer;await save();return record;}
+    if(!key){retain();record.status='failed';record.error='缺少公钥版本 '+record.publickeyVer;await saveRecord();return record;}
     try{
       const randomKey=crypto.privateDecrypt({key:decrypt(key.privateEncrypted),padding:crypto.constants.RSA_PKCS1_PADDING},Buffer.from(record.encryptedKey,'base64')).toString('utf8');
       const raw=await sdk('decrypt',{randomKey,encryptChatMsg:record.encryptedPayload});
+      const classification=identities.describe({corpId:config().corpId,msgId:raw.msgid||seq,from:raw.from,to:Array.isArray(raw.tolist)?raw.tolist:[],roomId:raw.roomid||''});
+      if(fresh&&!conversationEnabled(classification.kind))return {seq,status:'excluded',kind:classification.kind};
+      retain();
       if(textOnly()&&mediaType(raw.msgtype))delete raw[raw.msgtype];
       record.rawEncrypted=encrypt(JSON.stringify(raw));
       record.msgId=safeText(raw.msgid||seq,128);record.type=safeText(raw.msgtype||'unknown',40);
-      if(rows('wecomArchiveMessages').some(x=>x!==record&&x.msgId===record.msgId&&x.status==='ready')){record.status='duplicate';record.error=null;await save();return record;}
+      if(rows('wecomArchiveMessages').some(x=>x!==record&&x.msgId===record.msgId&&x.status==='ready')){record.status='duplicate';record.error=null;await saveRecord();return record;}
       record.from=safeText(raw.from,128);record.to=Array.isArray(raw.tolist)?raw.tolist.map(x=>safeText(x,128)):[];
       record.corpId=config().corpId;record.action=safeText(raw.action,40);record.roomId=safeText(raw.roomid,128);
       const descriptor=identities.describe(record);record.conversationId=descriptor.id;record.memberId=descriptor.memberId;
@@ -386,34 +400,54 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
       findFiles(raw);
       record.mediaIds=[];
       for(const fileId of fileIds){const mediaId=crypto.createHash('sha256').update(record.msgId+':'+fileId).digest('hex');record.mediaIds.push(mediaId);if(!rows('wecomArchiveMedia').some(m=>m.id===mediaId))db.wecomArchiveMedia.push({id:mediaId,messageId:record.id,sdkfileidEncrypted:encrypt(fileId),status:'pending',createdAt:now()});}
-      record.status='ready';record.error=null;await save();
-      db.wecomArchiveConversations||=[];identities.index(record);await save();
-    }catch(e){record.status='failed';record.error=safeText(e.message);await save();}
+      record.status='ready';record.error=null;await saveRecord();
+      db.wecomArchiveConversations||=[];identities.index(record);await saveRecord();
+    }catch(e){retain();record.status='failed';record.error=safeText(e.message);await saveRecord();}
     return record;
   }
-  async function sync(force=false){
+  // Persisted cursor is the next sequence number. GetChatData expects the last
+  // received number (exclusive). Keep existing checkpoints and local exports valid.
+  const sdkSequence=cursor=>String(BigInt(cursor)>0n?BigInt(cursor)-1n:0n);
+  async function sync(force=false,reconcile=false){
     const w=workspace(),c=config(),s=state();
     if(!archiveEnabled())throw fail('服务器存档已暂停；开启后才能同步新消息',409);
+    if(['customer','internal','group'].every(kind=>!conversationEnabled(kind)))return {count:0,cursor:s.cursor||'0',retried:0,skipped:true,reason:'全部会话类型已暂停'};
     if(busy.has(w)||rebuilding.has(w))throw fail('当前工作空间正在同步或重建索引',409);
     if(!force&&!c.autoSync)return {skipped:true};
     if(!force&&Date.now()-Date.parse(s.lastAttemptAt||0)<(c.intervalSeconds||60)*1000)return {skipped:true};
     busy.add(w);s.lastAttemptAt=now();putState(s);await save();
-    const log={id:id(),corpId:config().corpId,at:now(),status:'running',count:0,error:null};db.wecomArchiveSyncLogs.unshift(log);await save();
+    const recovering=reconcile||!!s.reconcilePending||s.cursorProtocol!==2&&BigInt(s.cursor||'0')>0n;
+    const log={id:id(),corpId:config().corpId,at:now(),status:'running',operation:'messages',count:0,reconcile:recovering,error:null};db.wecomArchiveSyncLogs.unshift(log);await save();
     try{
-      let cursor=BigInt(s.cursor||'0'),pages=0;
+      let cursor=BigInt(recovering?(s.reconcilePending?s.reconcileCursor||'0':'0'):s.cursor||'0'),pages=0,hasMore=false;
+      if(recovering){s.reconcilePending=true;s.reconcileCursor=String(cursor);}
       while(pages++<20){
         if(!archiveEnabled()){log.status='paused';log.finishedAt=now();await save();return {count:log.count,cursor:s.cursor||'0',paused:true};}
-        const data=await sdk('chat',{seq:String(cursor),limit:100});
+        const data=await sdk('chat',{seq:sdkSequence(cursor),limit:100});
         if(Number(data.errcode||0)!==0)throw fail(`GetChatData 返回 ${data.errcode}: ${safeText(data.errmsg)}`,502);
         const batch=Array.isArray(data.chatdata)?data.chatdata:[];
+        if(batch.some(row=>!/^\d{1,20}$/.test(String(row.seq))||BigInt(row.seq)>18446744073709551615n))throw fail('SDK 返回无效消息序号，已保留同步进度',502);
+        batch.sort((a,b)=>BigInt(a.seq)<BigInt(b.seq)?-1:BigInt(a.seq)>BigInt(b.seq)?1:0);
+        const previous=cursor;
         for(const item of batch){
           if(!archiveEnabled()){log.status='paused';log.finishedAt=now();await save();return {count:log.count,cursor:s.cursor||'0',paused:true};}
           const seq=BigInt(item.seq);if(seq<cursor)continue;
-          await ingest(item);s.cursor=String(seq+1n);putState(s);await save();cursor=seq+1n;log.count++;
+          const ingested=await ingest(item,{saveRecord:async()=>{}});if(ingested.status==='excluded')log.excluded=(log.excluded||0)+1;cursor=seq+1n;if(cursor>BigInt(s.cursor||'0'))s.cursor=String(cursor);if(recovering)s.reconcileCursor=String(cursor);putState(s);log.count++;
         }
-        if(batch.length<100)break;
+        // Message bodies and their next cursor are committed together per page.
+        // A crash before this save safely replays the page instead of losing it.
+        await save();hasMore=batch.length>=100;
+        if(!hasMore||cursor===previous){hasMore=false;break;}
       }
-      s.lastSyncAt=now();s.lastFetchCount=log.count;s.moreAvailable=pages>20;s.lastError=null;log.status='success';log.finishedAt=now();await save();return {count:log.count,cursor:s.cursor||'0'};
+      // Failed encrypted records remain durable; retry a bounded set without
+      // blocking subsequent messages or requiring an administrator to notice.
+      let retried=0;
+      for(const record of rows('wecomArchiveMessages').filter(m=>(!m.corpId||m.corpId===c.corpId)&&m.status==='failed'&&Date.now()-Date.parse(m.lastRetryAt||m.receivedAt||0)>60000).slice(0,20)){
+        record.lastRetryAt=now();if((await ingest(record)).status==='ready')retried++;
+      }
+      messageQuery.invalidate();
+      if(recovering){s.reconcilePending=hasMore;if(!hasMore){s.lastReconcileAt=now();s.reconcileCursor='0';}}
+      s.cursorProtocol=2;s.lastSyncAt=now();s.lastFetchCount=log.count;s.moreAvailable=hasMore;s.lastError=null;log.status='success';log.retried=retried;log.finishedAt=now();await save();return {count:log.count,cursor:s.cursor||'0',retried,reconcilePending:!!s.reconcilePending};
     }catch(e){s.lastError=safeText(e.message);log.status='failed';log.error=s.lastError;log.finishedAt=now();db.alerts||=[];if(!db.alerts.some(a=>a.title==='企业微信会话存档同步失败'&&Date.now()-Date.parse(a.createdAt||0)<3600e3))db.alerts.unshift({id:id(),severity:'error',title:'企业微信会话存档同步失败',message:s.lastError,acknowledged:false,createdAt:now()});await save();throw e;}
     finally{busy.delete(w);}
   }
@@ -446,7 +480,7 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
     const c=config();scheduleIdentitySync();const s=state();if(storageMode()==='wecom'&&c.autoSync&&archiveEnabled()&&Date.now()-Date.parse(s.lastAttemptAt||0)>=(c.intervalSeconds||60)*1000)await sync().catch(()=>{});
     if(!busy.has(workspace())&&!identityBusy.has(workspace())){rebuilding.add(workspace());try{await retention.tick();await storageUsage.sampleDaily();await storageUsage.monitorCapacity();}finally{rebuilding.delete(workspace());}}
   }
-  function filtered(account,url){const authScope=url.searchParams.get('authorization');if(authScope&&!['all','authorized','not_authorized','unknown','local'].includes(authScope))throw fail('授权筛选范围无效');const scopedEmployees=authScope&&authScope!=='all'?new Set(employeeList(account).filter(x=>x.authorizationStatus===authScope).map(x=>x.id)):null;const rangeFrom=url.searchParams.get('from'),rangeTo=url.searchParams.get('to');if(rangeFrom)dateBoundary(rangeFrom);if(rangeTo)dateBoundary(rangeTo,true);if(rangeFrom&&rangeTo&&rangeFrom>rangeTo)throw fail('开始日期不能晚于结束日期');const query=url.searchParams.get('q'),kind=url.searchParams.get('kind'),tag=url.searchParams.get('tag'),conversations=kind?new Map(allConversations().map(x=>[x.id,x])):null,contacts=tag||query?allContacts():[],mediaNames=query?new Map():null;if(mediaNames)for(const item of allMedia())if(item.filename)mediaNames.set(item.messageId,[...(mediaNames.get(item.messageId)||[]),item.filename]);return messageQuery.candidates(queryFilters(account,url)).filter(m=>{
+  function filtered(account,url){const searchIn=url.searchParams.get('searchIn')||'all';if(!['all','messages','customers'].includes(searchIn))throw fail('关键词搜索范围无效');const authScope=url.searchParams.get('authorization');if(authScope&&!['all','authorized','not_authorized','unknown','local'].includes(authScope))throw fail('授权筛选范围无效');const scopedEmployees=authScope&&authScope!=='all'?new Set(employeeList(account).filter(x=>x.authorizationStatus===authScope).map(x=>x.id)):null;const rangeFrom=url.searchParams.get('from'),rangeTo=url.searchParams.get('to');if(rangeFrom)dateBoundary(rangeFrom);if(rangeTo)dateBoundary(rangeTo,true);if(rangeFrom&&rangeTo&&rangeFrom>rangeTo)throw fail('开始日期不能晚于结束日期');const query=url.searchParams.get('q'),kind=url.searchParams.get('kind'),tag=url.searchParams.get('tag'),conversations=kind||query?new Map(allConversations().map(x=>[x.id,x])):null,contacts=tag||query?allContacts():[],mediaNames=query?new Map():null;if(mediaNames)for(const item of allMedia())if(item.filename)mediaNames.set(item.messageId,[...(mediaNames.get(item.messageId)||[]),item.filename]);return messageQuery.candidates(queryFilters(account,url)).filter(m=>{
     if(m.status!=='ready'||!within(account,m))return false;
     if(scopedEmployees&&![m.from,...(m.to||[])].some(id=>scopedEmployees.has(id)))return false;
     const get=k=>url.searchParams.get(k);
@@ -462,26 +496,42 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
     if(tag&&!contacts.some(x=>[m.from,...(m.to||[])].includes(x.id)&&((x.source==='local'&&x.tagsEncrypted&&JSON.parse(decrypt(x.tagsEncrypted)).includes(tag))||identities.scoped('wecomArchiveRelations').some(r=>r.externalId===x.id&&memberAllowed(account,r.userId)&&[m.from,...(m.to||[])].includes(r.userId)&&identities.list(r.tagsEncrypted).includes(tag)))))return false;
     if(get('from')&&/^\d{4}-\d{2}-\d{2}$/.test(get('from'))&&Date.parse(m.sentAt)<Date.parse(get('from')+'T00:00:00+08:00'))return false;
     if(get('to')&&/^\d{4}-\d{2}-\d{2}$/.test(get('to'))&&Date.parse(m.sentAt)>Date.parse(get('to')+'T23:59:59.999+08:00'))return false;
-    if(query){const raw=rawOf(m),detail=raw?.[m.type]||{},participants=[m.from,...(m.to||[])],members=rows('wecomArchiveMembers').filter(x=>(!x.corpId||x.corpId===config().corpId)&&participants.includes(x.id)),matchingContacts=contacts.filter(x=>participants.includes(x.id));const names=[...members.map(x=>x.nameEncrypted?decrypt(x.nameEncrypted):''),...matchingContacts.flatMap(x=>[identities.open(x.nameEncrypted),identities.open(x.manualNameEncrypted)])],tags=matchingContacts.flatMap(x=>x.source==='local'&&x.tagsEncrypted?JSON.parse(decrypt(x.tagsEncrypted)):[]);if(![summaryOf(m),raw?.text?.content,detail.title,detail.filename,detail.file_name,m.from,m.type,m.conversationId,m.roomId,...names,...tags,...participants.filter(id=>memberAllowed(account,id)).flatMap(id=>{const x=identities.member(id);return [identities.open(x?.aliasEncrypted),identities.open(x?.manualNameEncrypted),...(x?.departmentNames||[])];}),...identities.scoped('wecomArchiveRelations').filter(r=>participants.includes(r.externalId)&&participants.includes(r.userId)&&memberAllowed(account,r.userId)).flatMap(r=>[identities.open(r.remarkEncrypted),...identities.list(r.tagsEncrypted)]),...identities.scoped('wecomArchiveGroups').filter(g=>g.roomId===m.roomId).map(g=>identities.open(g.nameEncrypted)),...(mediaNames.get(m.id)||[])].some(v=>String(v||'').toLowerCase().includes(query.toLowerCase())))return false;}
+    if(query){const raw=rawOf(m),detail=raw?.[m.type]||{},participants=[m.from,...(m.to||[])],members=rows('wecomArchiveMembers').filter(x=>(!x.corpId||x.corpId===config().corpId)&&participants.includes(x.id)),matchingContacts=contacts.filter(x=>participants.includes(x.id)||x.id===conversations.get(m.conversationId)?.customerId);const names=[...members.map(x=>x.nameEncrypted?decrypt(x.nameEncrypted):''),...matchingContacts.flatMap(x=>[identities.open(x.nameEncrypted),identities.open(x.manualNameEncrypted)])],tags=matchingContacts.flatMap(x=>x.source==='local'&&x.tagsEncrypted?JSON.parse(decrypt(x.tagsEncrypted)):[]);const customerIds=new Set(matchingContacts.map(x=>x.id)),customerTerms=[...matchingContacts.flatMap(x=>[identities.open(x.nameEncrypted),identities.open(x.manualNameEncrypted)]),...identities.scoped('wecomArchiveRelations').filter(r=>customerIds.has(r.externalId)&&participants.includes(r.userId)&&memberAllowed(account,r.userId)).map(r=>identities.open(r.remarkEncrypted))];
+      const contains=value=>String(value||'').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
+      if(searchIn==='customers')return customerTerms.some(contains);
+      const textParts=[summaryOf(m),raw?.text?.content,detail.title,detail.filename,detail.file_name];
+      function scanText(value,depth=0){if(depth>6||!value||typeof value!=='object')return;for(const [key,entry]of Object.entries(value)){if(['content','title','filename','file_name'].includes(key)&&typeof entry==='string')textParts.push(entry);else if(typeof entry==='object')scanText(entry,depth+1);}}scanText(detail);
+      if(searchIn==='messages')return textParts.some(contains);
+      if(![...textParts,...customerTerms,identities.open(conversations.get(m.conversationId)?.nameEncrypted),summaryOf(m),raw?.text?.content,detail.title,detail.filename,detail.file_name,m.from,m.type,m.conversationId,m.roomId,...names,...tags,...participants.filter(id=>memberAllowed(account,id)).flatMap(id=>{const x=identities.member(id);return [identities.open(x?.aliasEncrypted),identities.open(x?.manualNameEncrypted),...(x?.departmentNames||[])];}),...identities.scoped('wecomArchiveRelations').filter(r=>participants.includes(r.externalId)&&participants.includes(r.userId)&&memberAllowed(account,r.userId)).flatMap(r=>[identities.open(r.remarkEncrypted),...identities.list(r.tagsEncrypted)]),...identities.scoped('wecomArchiveGroups').filter(g=>g.roomId===m.roomId).map(g=>identities.open(g.nameEncrypted)),...(mediaNames.get(m.id)||[])].some(v=>String(v||'').toLowerCase().includes(query.trim().toLowerCase())))return false;}
     return true;
   }).sort((a,b)=>a.sentAt.localeCompare(b.sentAt));}
+  function readIdentity(userId,ownerId,roomId){
+    const cache=memo('messageIdentity',()=>new Map()),key=JSON.stringify([userId,ownerId,roomId]);
+    if(!cache.has(key))cache.set(key,identities.identity(userId,ownerId,roomId));
+    return cache.get(key);
+  }
+  function localContactsById(){return memo('localContactsById',()=>new Map(local.contacts().map(c=>[c.id,c])));}
   function messageParties(message){
-    const descriptor=identities.describe(message);
-    if(message.source!=='local')return {employee:message.memberId||descriptor.memberId?identities.identity(message.memberId||descriptor.memberId):null,customer:descriptor.customerId?identities.identity(descriptor.customerId,message.memberId):null};
-    const conversation=local.conversations().find(c=>c.id===message.conversationId),customer=local.contacts().find(x=>x.id===conversation?.customerId),employeeId=[...(conversation?.participants||[]),message.from,...(message.to||[])].find(id=>id&&id!==customer?.id&&!identityModule.external(id));
+    if(message.source!=='local'){
+     const key=JSON.stringify([message.from,message.to,message.roomId]),cache=memo('messageParties',()=>new Map());
+     if(!cache.has(key))cache.set(key,identities.describe(message));
+     const descriptor=cache.get(key);return {employee:message.memberId||descriptor.memberId?readIdentity(message.memberId||descriptor.memberId):null,customer:descriptor.customerId?readIdentity(descriptor.customerId,message.memberId):null};
+    }
+    const conversation=memo('localConversationsById',()=>new Map(local.conversations().map(c=>[c.id,c]))).get(message.conversationId),customer=localContactsById().get(conversation?.customerId),employeeId=[...(conversation?.participants||[]),message.from,...(message.to||[])].find(id=>id&&id!==customer?.id&&!identityModule.external(id));
     return {employee:employeeId?employeeDisplay(employeeId,'local'):null,customer:customer?{id:customer.id,name:identities.open(customer.nameEncrypted)||'待识别客户',nickname:identities.open(customer.nameEncrypted),kind:'customer'}:null};
   }
   function safeMessage(m){
     const payload=rawOf(m),parties=messageParties(m);
-    if(textOnly()&&payload&&mediaType(m.type))delete payload[m.type];
-    let sender=identities.identity(m.from,parties.employee?.id||m.memberId,m.roomId);
-    if(m.source==='local'){const contact=local.contacts().find(c=>c.id===m.from);sender={id:m.from,name:contact?.nameEncrypted?decrypt(contact.nameEncrypted):m.from,kind:contact?'customer':'employee'};}
-    return {sender,...parties,action:m.action||payload?.action||'',corpId:m.corpId||config().corpId,id:m.id,seq:m.seq,msgId:m.msgId,type:m.type,from:m.from,to:m.to,roomId:m.roomId,conversationId:m.conversationId,sentAt:m.sentAt,summary:summaryOf(m),mediaIds:textOnly()?[]:m.mediaIds||[],attachments:textOnly()?[]:m.source==='local'?local.mediaForMessage(m.id):[],payload,status:m.status,source:m.source||'wecom'};
+    if(!mediaEnabled(m.type)&&payload&&mediaType(m.type))delete payload[m.type];
+    let sender;
+    if(m.source==='local'){const contact=localContactsById().get(m.from);sender={id:m.from,name:contact?.nameEncrypted?decrypt(contact.nameEncrypted):m.from,kind:contact?'customer':'employee'};}
+    else sender=readIdentity(m.from,parties.employee?.id||m.memberId,m.roomId);
+    return {sender,...parties,action:m.action||payload?.action||'',corpId:m.corpId||config().corpId,id:m.id,seq:m.seq,msgId:m.msgId,type:m.type,from:m.from,to:m.to,roomId:m.roomId,conversationId:m.conversationId,sentAt:m.sentAt,summary:summaryOf(m),mediaDisabled:!mediaEnabled(m.type),mediaIds:mediaEnabled(m.type)?m.mediaIds||[]:[],attachments:mediaEnabled(m.type)&&m.source==='local'?local.mediaForMessage(m.id):[],payload,status:m.status,source:m.source||'wecom'};
   }
   function employeeDisplay(userId,source){const display=identities.identity(userId);return source==='local'&&!identities.member(userId)?{...display,name:userId||'待识别员工'}:display;}
-  function employeeList(account,messages){
-    if(messages===undefined){
-      const aggregates=new Map(messageQuery.employeeSummary(queryFilters(account)).filter(x=>memberAllowed(account,x.id)).map(x=>[x.id,x]));
+  function employeeList(account,messages,scopedAggregates){
+    if(messages===undefined||scopedAggregates){
+      const aggregates=new Map((scopedAggregates||messageQuery.employeeSummary(queryFilters(account))).filter(x=>memberAllowed(account,x.id)).map(x=>[x.id,x]));
       const candidates=new Map(rows('wecomArchiveMembers').filter(x=>(!x.corpId||x.corpId===config().corpId)&&memberAllowed(account,x.id)&&!identities.isCustomer(x.id)).map(x=>[x.id,{...x,source:'wecom'}]));
       for(const item of aggregates.values())if(!candidates.has(item.id))candidates.set(item.id,{id:item.id,source:item.source,enabled:false});
       return [...candidates.values()].map(member=>{const stats=aggregates.get(member.id)||{},display=identities.identity(member.id),status=memberStatus.describe(member,config(),state(),identities.open,member.source);return {...display,id:member.id,userId:member.id,name:member.source==='local'&&display.name==='待识别员工'?member.id:display.name,...status,source:member.source,departmentIds:member.departmentIds||[],enabled:member.enabled===true,archiveAuthorized:status.authorizationStatus==='authorized',status:member.status,employmentStatus:member.status===5?'已离职':member.status===2?'已禁用':member.status===1?'已激活':member.status===4?'未激活':'待确认',syncedAt:member.syncedAt,observed:!!stats.messageCount,messageCount:stats.messageCount||0,conversationCount:stats.conversationCount||0,customerCount:stats.customerCount||0,lastMessageAt:stats.lastMessageAt||null};}).sort(memberStatus.compare);
@@ -555,6 +605,16 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
     const part=url.pathname.slice('/api/wecom-archive/'.length).replace(/\/+$/,''),method=req.method;
     if(retention.isRunning()&&!['health','access','retention'].includes(part))throw fail('过期数据清理正在提交，请稍后重试',409);
     if(account&&allowed(account,'config'))await identities.migrate();
+    if(part==='reply-alerts/policy'&&['GET','PUT'].includes(method)){
+      if(method==='PUT'){requireScope(account,'config');const input=await body(req);if(Array.isArray(input.employeeIds)&&input.employeeIds.some(id=>!memberAllowed(account,id)))throw fail('无权选择该员工',403);reply(res,200,{policy:await replyAlerts.update(input,account)});}
+      else{if(!account)throw fail('请先登录',401);if(!allowed(account,'view')&&!allowed(account,'config'))throw fail('没有预警查看权限',403);const policy=replyAlerts.policy();if(!allowed(account,'config'))policy.employeeIds=policy.employeeIds.filter(id=>memberAllowed(account,id));reply(res,200,{policy,canManage:allowed(account,'config')});}return true;
+    }
+    if(part==='reply-alerts'&&method==='GET'){requireScope(account,'view');const f=queryFilters(account,url);reply(res,200,replyAlerts.snapshot({allowedIds:f.allowedIds,member:f.member}));return true;}
+    if(part.startsWith('reply-alerts/conversations/')&&method==='POST'){
+      requireScope(account,'view');const conversation=decodeURIComponent(part.slice('reply-alerts/conversations/'.length)),f=queryFilters(account,url);
+      if(!messageQuery.page({...f,conversation},{limit:1}).items.length)throw fail('会话不存在或无权处理',404);
+      reply(res,200,await replyAlerts.act(conversation,await body(req),account,{allowedIds:f.allowedIds}));return true;
+    }
     if(part==='storage-usage'&&['GET','POST'].includes(method)){requireScope(account,'config');const result=await storageUsage.read(account,{force:method==='POST'});if(method==='POST')await audit(account,'storage.measure',workspace());reply(res,200,result);return true;}
     if(part==='capacity/settings'&&method==='PUT'){
       if(account?.role!=='superadmin')throw fail('仅空间所有者或系统管理员可配置容量告警',403);const d=await body(req),warning=Number(d.warningPercent),critical=Number(d.criticalPercent);if(!Number.isInteger(warning)||!Number.isInteger(critical)||warning<1||critical>99||warning>=critical)throw fail('预警阈值须小于严重阈值，范围1—99%');
@@ -617,9 +677,16 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
       const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>limit)throw fail('附件不能超过 100 MB',413);chunks.push(chunk);}
       const result=local.addAttachment(messageId,filename,mime,Buffer.concat(chunks));await audit(account,'local.attachment',result.id);reply(res,201,result);return true;
     }
-    if(part==='config'&&method==='GET'){requireScope(account,'config');local.ready();const response={...safeConfig(req),checks:configurationChecks()};if(response.storageMode==='wecom')try{response.sdk=await sdk('status');}catch{response.sdk={installed:false};}else response.sdk={installed:false,optional:true};reply(res,200,response);return true;}
+    if(part==='sync-status'&&method==='GET'){
+      if(!allowed(account,'view')&&!allowed(account,'config'))requireScope(account,'view');
+      const c=config(),s=state(),mode=storageMode();reply(res,200,{storageMode:mode,status:mode==='local'?'文件导入模式':c.archiveEnabled===false?'消息存档已暂停':c.autoSync?'自动拉取已开启':'自动拉取已关闭',autoSync:!!c.autoSync,archiveEnabled:archiveEnabled(),intervalSeconds:c.intervalSeconds||60,lastSyncAt:s.lastSyncAt||null,lastAttemptAt:s.lastAttemptAt||null,nextSyncAt:c.autoSync&&s.lastAttemptAt?new Date(Date.parse(s.lastAttemptAt)+(c.intervalSeconds||60)*1000).toISOString():null,lastError:allowed(account,'config')?s.lastError||null:null,failedMessages:allowed(account,'config')?rows('wecomArchiveMessages').filter(m=>m.status==='failed').length:null,reconcilePending:!!s.reconcilePending,textOnly:textOnly(),mediaCache:Object.fromEntries(['image','voice','video','file'].map(type=>[type,mediaCacheEnabled(type)])),mediaEnabled:Object.fromEntries(['image','voice','video','file'].map(type=>[type,mediaEnabled(type)])),conversationSync:Object.fromEntries(['customer','internal','group'].map(kind=>[kind,conversationEnabled(kind)])),dailyConversationSync:Object.fromEntries(['customer','internal','group'].map(kind=>[kind,dailyConversationEnabled(kind)]))});return true;
+    }
+    if(part==='config'&&method==='GET'){requireScope(account,'config');local.ready();const response={...safeConfig(req),checks:configurationChecks()};if(response.storageMode==='wecom'&&url.searchParams.get('sdk')==='1')try{response.sdk=await sdk('status');}catch{response.sdk={installed:false};}else response.sdk={deferred:true,optional:response.storageMode!=='wecom'};reply(res,200,response);return true;}
     if(part==='config'&&method==='PUT'){
-      requireScope(account,'config');if(busy.has(workspace())||identityBusy.has(workspace()))throw fail('同步或索引重建运行中，请稍后修改配置',409);const d=await body(req),c={...config(),storageMode:storageMode()};
+      requireScope(account,'config');const d=await body(req);
+      const scheduleOnly=Object.keys(d).every(key=>key==='intervalSeconds'||key==='autoSync');
+      if(!scheduleOnly&&(busy.has(workspace())||identityBusy.has(workspace())))throw fail('同步或索引重建运行中，请稍后修改配置',409);
+      const c={...config(),storageMode:storageMode()};
       if(d.archiveVersion!==undefined){if(!['all','1','2','3'].includes(String(d.archiveVersion)))throw fail('存档版本无效');c.archiveVersion=String(d.archiveVersion);}
       if(d.corpId!==undefined&&c.corpId&&String(d.corpId).trim()!==c.corpId&&(rows('wecomArchiveMessages').length||rows('wecomArchiveMembers').length||rows('wecomArchiveContacts').length))throw fail('当前空间已有会话存档数据。更换企业 ID 请新建独立工作空间，避免混合企业数据',409);
       for(const key of ['corpName','corpId'])if(d[key]!==undefined)c[key]=safeText(d[key],100).trim();
@@ -639,6 +706,8 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
       if(d.textOnly!==undefined){if(typeof d.textOnly!=='boolean')throw fail('纯文字模式设置无效');c.textOnly=d.textOnly;}
       if(d.storageMode!==undefined){if(!['local','wecom'].includes(d.storageMode))throw fail('存储模式无效');c.storageMode=d.storageMode;if(c.storageMode==='local')c.autoSync=false;}
       if(d.mediaCache!==undefined){if(!d.mediaCache||typeof d.mediaCache!=='object'||Array.isArray(d.mediaCache))throw fail('附件保存选项无效');c.mediaCache={...(c.mediaCache||{})};for(const type of ['image','voice','video','file'])if(d.mediaCache[type]!==undefined){if(typeof d.mediaCache[type]!=='boolean')throw fail('附件保存选项无效');c.mediaCache[type]=d.mediaCache[type];}}
+      for(const field of ['conversationSync','dailyConversationSync'])if(d[field]!==undefined){if(!d[field]||typeof d[field]!=='object'||Array.isArray(d[field]))throw fail('会话同步范围无效');c[field]={...(c[field]||{})};for(const kind of ['customer','internal','group'])if(d[field][kind]!==undefined){if(typeof d[field][kind]!=='boolean')throw fail('会话同步范围无效');c[field][kind]=d[field][kind];}}
+      if(d.mediaEnabled!==undefined){if(!d.mediaEnabled||typeof d.mediaEnabled!=='object'||Array.isArray(d.mediaEnabled))throw fail('附件类型设置无效');c.mediaEnabled={...(c.mediaEnabled||{})};for(const type of ['image','voice','video','file'])if(d.mediaEnabled[type]!==undefined){if(typeof d.mediaEnabled[type]!=='boolean')throw fail('附件类型设置无效');c.mediaEnabled[type]=d.mediaEnabled[type];}}
       if(d.identityAutoSync!==undefined)c.identityAutoSync=d.identityAutoSync===true;
       if(d.autoSync!==undefined)c.autoSync=!!d.autoSync;
       if(c.autoSync&&c.storageMode!=='wecom')throw fail('请先切换到“本地导入 + 企业微信官方自动同步”模式',409);
@@ -697,6 +766,7 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
     }
     if(part==='test'&&method==='POST'){requireScope(account,'config');const result=await sdk('test');const s=state();s.lastTestAt=now();putState(s);await audit(account,'connection.test','archive');reply(res,200,result);return true;}
     if(part==='sync'&&method==='POST'){requireScope(account,'config');const result=await sync(true);await audit(account,'sync.manual','archive');reply(res,200,result);return true;}
+    if(part==='sync/reconcile'&&method==='POST'){requireScope(account,'config');const result=await sync(true,true);await audit(account,'sync.reconcile','archive');reply(res,200,result);return true;}
     if((part==='cleanup/preview'||part==='cleanup/apply')&&method==='POST'){
       if(account?.role!=='superadmin')throw fail('只有超级管理员可以删除存档数据',403);
       const input=await body(req),plan=cleanupPlan(input),result={messages:plan.mode==='messages'?plan.messages.length:0,affectedMessages:plan.mode==='media'?affectedMediaMessages(plan):0,media:plan.media.length,cached:plan.media.filter(x=>x.status==='ready').length,fingerprint:plan.fingerprint};
@@ -709,7 +779,7 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
     if(part==='local-pull'&&method==='POST'){
       requireScope(account,'config');requireScope(account,'export');
       const d=await body(req),cursor=String(d.cursor??'0');if(!/^\d{1,20}$/.test(cursor)||BigInt(cursor)>18446744073709551615n)throw fail('本机同步游标无效');
-      const result=await sdk('chat',{seq:cursor,limit:100});if(Number(result.errcode||0)!==0)throw fail('GetChatData 返回 '+safeText(result.errcode),502);
+      const result=await sdk('chat',{seq:sdkSequence(cursor),limit:100});if(Number(result.errcode||0)!==0)throw fail('GetChatData 返回 '+safeText(result.errcode),502);
       let next=BigInt(cursor);const items=[];
       for(const row of result.chatdata||[]){const seq=BigInt(row.seq);if(seq<BigInt(cursor))continue;const item={seq:String(seq),publickeyVer:String(row.publickey_ver||''),status:'failed'};const key=config().keys?.find(x=>x.version===item.publickeyVer);
         try{if(!key)throw Error('缺少公钥版本 '+item.publickeyVer);const randomKey=crypto.privateDecrypt({key:decrypt(key.privateEncrypted),padding:crypto.constants.RSA_PKCS1_PADDING},Buffer.from(row.encrypt_random_key,'base64')).toString('utf8');item.raw=await sdk('decrypt',{randomKey,encryptChatMsg:row.encrypt_chat_msg});item.status='ready';const files=new Set();function scan(value,depth=0){if(depth>5||!value||typeof value!=='object')return;for(const [name,v] of Object.entries(value)){if(name==='sdkfileid'&&typeof v==='string'&&v)files.add(v);else if(typeof v==='object')scan(v,depth+1);}}if(textOnly()&&mediaType(item.raw.msgtype))delete item.raw[item.raw.msgtype];else scan(item.raw);item.mediaFileIds=[...files];}
@@ -786,24 +856,56 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
       await audit(account,'consent.check',userid);
       reply(res,200,{items:result.agreeinfo||[]});return true;
     }
+    if(part==='conversation-groups'&&method==='GET'){
+      requireScope(account,'view');reply(res,200,{items:conversationGroups(),canManage:allowed(account,'config'),shared:true});return true;
+    }
+    if((part==='conversation-groups'||part.startsWith('conversation-groups/'))&&['POST','PATCH','DELETE'].includes(method)){
+      requireScope(account,'config');const d=method==='DELETE'?{}:await body(req);if(rebuilding.has(workspace()))throw fail('会话索引操作正在运行，请稍后管理分组',409);
+      const groups=conversationGroups(),groupId=part==='conversation-groups'?null:decodeURIComponent(part.slice('conversation-groups/'.length)),existing=groups.find(group=>group.id===groupId);
+      if(method==='POST'&&groupId||method!=='POST'&&!groupId)throw fail('分组操作不存在',404);
+      if(method!=='POST'&&!existing)throw fail('分组不存在或已删除',404);
+      let name;
+      if(method!=='DELETE'){
+        if(typeof d.name!=='string'||!d.name.trim()||Array.from(d.name.trim()).length>40)throw fail('分组名称须为1—40个字');
+        name=d.name.trim();if(groups.some(group=>group.id!==groupId&&group.name.toLocaleLowerCase()===name.toLocaleLowerCase()))throw fail('已有同名分组',409);
+        if(method==='POST'&&groups.length>=50)throw fail('每个工作空间最多创建50个会话分组');
+      }
+      const changed=method==='POST'?{id:id(),name,createdAt:now()}:method==='PATCH'?{...existing,name}:existing;
+      const next=method==='POST'?[...groups,changed]:method==='PATCH'?groups.map(group=>group.id===groupId?changed:group):groups.filter(group=>group.id!==groupId);
+      db.details||={};db.details.wecomArchiveConversationGroups=next;
+      try{await audit(account,'conversation.group.'+({POST:'create',PATCH:'rename',DELETE:'delete'})[method],changed.id);}
+      catch(error){db.details.wecomArchiveConversationGroups=groups;throw error;}
+      // Deleted group IDs resolve to ungrouped. Do not rewrite or delete messages,
+      // or touch independent favorite/after-sales flags on any conversation.
+      reply(res,method==='POST'?201:200,{...changed,deleted:method==='DELETE'});return true;
+    }
     if(part==='conversations'&&method==='GET'){
       requireScope(account,'view');const fast=indexedFilters(url),byConversation=new Map();if(fast){for(const entry of messageQuery.conversationsSummary(queryFilters(account,url)))byConversation.set(entry.id,entry);}else{for(const m of filtered(account,url)){const list=byConversation.get(m.conversationId)||[];list.push(m);byConversation.set(m.conversationId,list);}}
+      const alertRows=new Map(replyAlerts.snapshot({allowedIds:queryFilters(account,url).allowedIds}).items.map(x=>[x.conversationId,x]));
       const result=allConversations().filter(c=>byConversation.has(c.id)).map(c=>{
-        const messages=byConversation.get(c.id),last=fast?messages.last:messages.at(-1),participants=fast?messages.participants:[...new Set(messages.flatMap(m=>[m.from,...(m.to||[])]))],messageCount=fast?messages.messageCount:messages.length,ownerId=c.memberId||url.searchParams.get('member')||c.participants?.find(id=>!identityModule.external(id)),customer=c.customerId?identities.identity(c.customerId,ownerId):null,employee=ownerId?employeeDisplay(ownerId,c.source):null,group=identities.scoped('wecomArchiveGroups').find(g=>g.roomId===c.roomId),rel=identities.relation(ownerId,c.customerId);
-        return {id:c.id,corpId:c.corpId||config().corpId,roomId:c.roomId,kind:c.kind,memberId:ownerId,customerId:c.customerId,employee,customer,name:c.source==='local'?identities.open(c.nameEncrypted):c.roomId?identities.open(group?.nameEncrypted)||'群名未获取 · '+String(c.roomId).slice(-10):customer?.name||c.participants?.map(id=>{const identity=identities.identity(id);return identity.name==='待识别员工'?'姓名未识别 · '+id:identity.name;}).join('、')||'待识别会话',participants,messageCount,tags:identities.list(rel?.tagsEncrypted),lastMessageAt:last?.sentAt,lastSummary:summaryOf(last),note:identities.open(c.noteEncrypted),flag:!!c.flag,favorite:!!c.favorite,source:c.source||'wecom'};
-      }).sort((a,b)=>(b.lastMessageAt||'').localeCompare(a.lastMessageAt||''));await audit(account,'conversation.list','archive');reply(res,200,result);return true;
+        const messages=byConversation.get(c.id),last=fast?messages.last:messages.at(-1),participants=fast?messages.participants:[...new Set(messages.flatMap(m=>[m.from,...(m.to||[])]))],messageCount=fast?messages.messageCount:messages.length,ownerId=c.memberId||url.searchParams.get('member')||c.participants?.find(id=>!identityModule.external(id)),customer=c.customerId?(c.source==='local'?{id:c.customerId,kind:'customer',name:identities.open(localContactsById().get(c.customerId)?.nameEncrypted)||c.customerId,nickname:identities.open(localContactsById().get(c.customerId)?.nameEncrypted),avatar:localContactsById().get(c.customerId)?.avatar||''}:identities.identity(c.customerId,ownerId)):null,employee=ownerId?employeeDisplay(ownerId,c.source):null,group=identities.scoped('wecomArchiveGroups').find(g=>g.roomId===c.roomId),rel=identities.relation(ownerId,c.customerId);
+        return {id:c.id,corpId:c.corpId||config().corpId,roomId:c.roomId,kind:c.kind,memberId:ownerId,customerId:c.customerId,employee,customer,name:c.source==='local'?identities.open(c.nameEncrypted):c.roomId?identities.open(group?.nameEncrypted)||'群名未获取 · '+String(c.roomId).slice(-10):customer?.name||c.participants?.map(id=>{const identity=identities.identity(id);return identity.name==='待识别员工'?'姓名未识别 · '+id:identity.name;}).join('、')||'待识别会话',participants,messageCount,tags:identities.list(rel?.tagsEncrypted),lastMessageAt:last?.sentAt,lastSummary:summaryOf(last),note:identities.open(c.noteEncrypted),flag:!!c.flag,favorite:!!c.favorite,groupId:conversationGroupId(c),source:c.source||'wecom'};
+      }).map(c=>({...c,replyAlert:alertRows.get(c.id)||null,replyExcluded:replyAlerts.isExcluded(c.id)})).sort((a,b)=>(b.lastMessageAt||'').localeCompare(a.lastMessageAt||''));await audit(account,'conversation.list','archive');reply(res,200,result);return true;
     }
     if(part.startsWith('conversations/')&&method==='PATCH'){
-      requireScope(account,'view');if(rebuilding.has(workspace()))throw fail('会话索引操作正在运行，请稍后修改备注',409);const id=decodeURIComponent(part.slice('conversations/'.length));
-      const conv=allConversations().find(x=>x.id===id),message=allMessages().find(x=>x.conversationId===id&&x.status==='ready'&&within(account,x));
+      requireScope(account,'view');const d=await body(req);if(rebuilding.has(workspace()))throw fail('会话索引操作正在运行，请稍后修改备注',409);const id=decodeURIComponent(part.slice('conversations/'.length));
+      const conv=allConversations().find(x=>x.id===id),message=messageQuery.page({...queryFilters(account,url),conversation:id},{limit:1}).items[0];
       if(!conv||!message)throw fail('会话不存在或无权编辑',404);
-      const d=await body(req);if(d.note!==undefined)conv.noteEncrypted=encrypt(safeText(d.note,2000));if(d.flag!==undefined)conv.flag=!!d.flag;if(d.favorite!==undefined)conv.favorite=!!d.favorite;if(conv.source==='local')local.updateConversation(id,conv);
-      await audit(account,'conversation.annotate',id);reply(res,200,{ok:true});return true;
+      for(const key of ['flag','favorite'])if(d[key]!==undefined&&typeof d[key]!=='boolean')throw fail('收藏和售后标记须为布尔值');
+      if(d.groupId!==undefined&&d.groupId!==null&&!conversationGroups().some(group=>group.id===d.groupId))throw fail('分组不存在或已删除，请重新选择',409);
+      const before={...conv};
+      try{
+        if(d.note!==undefined)conv.noteEncrypted=encrypt(safeText(d.note,2000));if(d.flag!==undefined)conv.flag=d.flag;if(d.favorite!==undefined)conv.favorite=d.favorite;if(d.groupId!==undefined)conv.groupId=d.groupId;
+        if(conv.source==='local')local.updateConversation(id,conv);
+        await audit(account,'conversation.annotate',id);
+      }catch(error){for(const key of Object.keys(conv))delete conv[key];Object.assign(conv,before);if(conv.source==='local')local.updateConversation(id,before);throw error;}
+      reply(res,200,{ok:true,favorite:!!conv.favorite,flag:!!conv.flag,groupId:conversationGroupId(conv)});return true;
     }
     if(part==='messages'&&method==='GET'){
-      requireScope(account,'view');const offset=Math.max(0,Math.floor(Number(url.searchParams.get('offset'))||0)),limit=Math.min(100,Math.max(1,Math.floor(Number(url.searchParams.get('limit'))||50))),around=url.searchParams.get('around');let result;
-      if(indexedFilters(url)){const page=messageQuery.page(queryFilters(account,url),{offset,limit,around,before:decodeCursor(account,url)});result={total:page.total,offset:page.offset,items:page.items.map(safeMessage),nextCursor:encodeCursor(account,url,page.before),engine:page.engine};}
-      else{if(url.searchParams.has('cursor'))throw fail('关键词和标签检索请使用结果页分页');const all=filtered(account,url),index=around?all.findIndex(x=>x.id===around):-1,start=index>=0?Math.max(0,index-Math.floor(limit/2)):Math.max(0,all.length-limit-offset);result={total:all.length,offset:start,items:all.slice(start,start+limit).map(safeMessage),nextCursor:null,engine:'filtered-index-candidates'};}
+      requireScope(account,'view');const offset=Math.max(0,Math.floor(Number(url.searchParams.get('offset'))||0)),limit=Math.min(url.searchParams.get('conversation')?200:100,Math.max(1,Math.floor(Number(url.searchParams.get('limit'))||50))),around=url.searchParams.get('around'),order=url.searchParams.get('matchOrder');let result;
+      if(indexedFilters(url)){const page=messageQuery.page(queryFilters(account,url),{offset,limit,around,before:decodeCursor(account,url),oldestFirst:order==='old'});result={total:page.total,offset:page.offset,items:page.items.map(safeMessage),nextCursor:encodeCursor(account,url,page.before),engine:page.engine};}
+      else{if(url.searchParams.has('cursor'))throw fail('关键词和标签检索请使用结果页分页');const all=filtered(account,url),index=around?all.findIndex(x=>x.id===around):-1,start=index>=0?Math.max(0,index-Math.floor(limit/2)):order==='old'?offset:Math.max(0,all.length-limit-offset);result={total:all.length,offset:start,items:all.slice(start,order==='recent'?Math.max(0,all.length-offset):start+limit).map(safeMessage),nextCursor:null,engine:'filtered-index-candidates'};}
+      if(order==='recent')result.items.reverse();
       await audit(account,'message.list',url.searchParams.get('conversation')||'all');reply(res,200,result);return true;
     }
     if(part==='files'&&method==='GET'){
@@ -816,23 +918,37 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
     if(part.startsWith('media/')&&method==='GET'){
       if(textOnly())throw fail('当前空间已开启仅查看文字，附件读取已关闭',403);
       requireScope(account,'download');const media=allMedia().find(x=>x.id===part.slice(6));if(!media)throw fail('文件不存在',404);
-      const message=allMessages().find(x=>x.id===media.messageId);if(!message||!within(account,message))throw fail('无权访问此文件',403);
-      if(media.id.startsWith('local-media-')){const file=local.getAttachment(media.id);if(!file)throw fail('文件不存在',404);await audit(account,'media.download',media.id);const safeMime=['image/jpeg','image/png','image/gif','image/webp','audio/mpeg','audio/mp4','audio/wav','audio/ogg','video/mp4','video/webm'].includes(file.mime)?file.mime:'application/octet-stream';res.writeHead(200,{'content-type':safeMime,'content-disposition':`${url.searchParams.get('view')==='1'&&safeMime!=='application/octet-stream'?'inline':'attachment'}; filename="${file.filename.replace(/[^\x20-\x7e]/g,'_')}"`,'cache-control':'no-store','x-content-type-options':'nosniff'});res.end(file.buffer);return true;}
-      let buffer;
-      if(media.status==='ready')buffer=Buffer.from(decrypt(fs.readFileSync(path.join(mediaRoot(),media.id+'.enc'),'utf8')),'base64');
-      else{const result=await sdk('media',{sdkfileid:decrypt(media.sdkfileidEncrypted)});buffer=Buffer.from(result.data,'base64');if(mediaCacheEnabled(message.type)){fs.mkdirSync(mediaRoot(),{recursive:true,mode:0o700});const target=path.join(mediaRoot(),media.id+'.enc'),temp=target+'.tmp-'+id();fs.writeFileSync(temp,encrypt(result.data),{mode:0o600,flag:'wx'});fs.renameSync(temp,target);media.sha256=crypto.createHash('sha256').update(buffer).digest('hex');media.size=buffer.length;media.status='ready';await save();}}
-      if(media.sha256&&crypto.createHash('sha256').update(buffer).digest('hex')!==media.sha256)throw fail('媒体文件完整性校验失败',500);
+      const message=messageQuery.get(media.messageId);if(!message||!within(account,message))throw fail('无权访问此文件',403);
+      const kind=media.kind||mediaKind(message.type);if(!mediaEnabled(kind))throw fail('此类附件已在同步与设置中关闭',403);
+      let buffer,filename=media.filename||media.id+'.bin',contentType;
+      if(media.id.startsWith('local-media-')){const file=local.getAttachment(media.id);if(!file)throw fail('文件不存在',404);buffer=file.buffer;filename=file.filename;contentType=file.mime;}
+      else{
+        const key=workspace()+':'+media.id;
+        let request=mediaRequests.get(key);
+        if(!request){request=(async()=>{
+          const cached=path.join(mediaRoot(),media.id+'.enc');
+          if(media.status==='ready'&&fs.existsSync(cached))return Buffer.from(decrypt(fs.readFileSync(cached,'utf8')),'base64');
+          const result=await sdk('media',{sdkfileid:decrypt(media.sdkfileidEncrypted)}),bytes=Buffer.from(result.data,'base64');
+          if(mediaCacheEnabled(kind)){fs.mkdirSync(mediaRoot(),{recursive:true,mode:0o700});const temp=cached+'.tmp-'+id();fs.writeFileSync(temp,encrypt(result.data),{mode:0o600,flag:'wx'});fs.renameSync(temp,cached);media.sha256=crypto.createHash('sha256').update(bytes).digest('hex');media.size=bytes.length;media.status='ready';await save();}
+          return bytes;
+        })();mediaRequests.set(key,request);request.finally(()=>{if(mediaRequests.get(key)===request)mediaRequests.delete(key);}).catch(()=>{});}
+        buffer=await request;
+        if(media.sha256&&crypto.createHash('sha256').update(buffer).digest('hex')!==media.sha256)throw fail('媒体文件完整性校验失败',500);
+      }
+      if(url.searchParams.get('play')==='1'&&kind==='voice'){const result=await archiveAudio.playable(buffer,'voice');buffer=result.buffer;contentType=result.mime;filename=media.id+(contentType==='audio/wav'?'.wav':'.audio');}
+      else {const detected=archiveAudio.mime(buffer,kind);contentType=detected==='application/octet-stream'?contentType||detected:detected;}
+      const inline=(url.searchParams.get('view')==='1'||url.searchParams.get('play')==='1')&&/^(image\/(jpeg|png|gif|webp)|audio\/(wav|mpeg|ogg|mp4|webm|flac)|video\/(mp4|webm))$/.test(contentType);
+      if(!media.filename){const extension=({'image/jpeg':'jpg','image/png':'png','image/gif':'gif','image/webp':'webp','audio/wav':'wav','audio/mpeg':'mp3','audio/amr':'amr','audio/silk':'silk','audio/ogg':'ogg','audio/mp4':'m4a','video/mp4':'mp4','video/webm':'webm'})[contentType];if(extension)filename=media.id+'.'+extension;}
+      const safeType=/^(image\/(jpeg|png|gif|webp)|audio\/(wav|mpeg|ogg|mp4|webm|flac|amr|silk)|video\/(mp4|webm)|application\/pdf|text\/plain)$/.test(contentType)?contentType:'application/octet-stream';
       await audit(account,'media.download',media.id);
-      const mime=buffer.subarray(0,3).toString('hex')==='ffd8ff'?'image/jpeg':buffer.subarray(0,8).toString('hex')==='89504e470d0a1a0a'?'image/png':buffer.subarray(0,4).toString()==='GIF8'?'image/gif':buffer.subarray(4,8).toString()==='ftyp'?'video/mp4':buffer.subarray(0,3).toString()==='ID3'?'audio/mpeg':'application/octet-stream';
-      const inline=url.searchParams.get('view')==='1'&&mime!=='application/octet-stream';
-      res.writeHead(200,{'content-type':mime,'content-disposition':`${inline?'inline':'attachment'}; filename="${media.id}.${mime.split('/')[1]||'bin'}"`,'cache-control':'no-store','x-content-type-options':'nosniff'});res.end(buffer);return true;
+      archiveAudio.send(req,res,buffer,safeType,filename,inline);return true;
     }
     if(part==='stats'&&method==='GET'){
       requireScope(account,'stats');const messages=filtered(account,url);
       const localDay=value=>new Date(Date.parse(value)+8*3600e3).toISOString().slice(0,10),today=localDay(new Date().toISOString());
       const counts={};for(const m of messages)if(m.sentAt)counts[localDay(m.sentAt)]=(counts[localDay(m.sentAt)]||0)+1;
       const endDay=url.searchParams.get('to')||today,endTime=dateBoundary(endDay);const days=Array.from({length:30},(_,i)=>{const day=localDay(new Date(endTime-(29-i)*864e5).toISOString());return {day,count:counts[day]||0};});
-      const employees=employeeList(account,messages),messageIds=new Set(messages.map(m=>m.id)),media=allMedia().filter(x=>messageIds.has(x.messageId));
+      const employees=employeeList(account,messages,indexedFilters(url)?messageQuery.employeeSummary(queryFilters(account,url)):null),messageIds=new Set(messages.map(m=>m.id)),media=allMedia().filter(x=>messageIds.has(x.messageId));
       reply(res,200,{total:messages.length,today:counts[today]||0,conversations:new Set(messages.filter(m=>!m.roomId).map(m=>m.conversationId)).size,groupConversations:new Set(messages.filter(m=>m.roomId).map(m=>m.conversationId)).size,members:employees.length,activeMembers:employees.filter(x=>x.messageCount>0).length,trend:days,types:Object.entries(messages.reduce((a,m)=>(a[m.type]=(a[m.type]||0)+1,a),{})).map(([type,count])=>({type,count})),byMember:employees.map(x=>({memberId:x.id,name:x.name,count:x.messageCount,conversations:x.conversationCount,lastMessageAt:x.lastMessageAt})),mediaCount:media.length,mediaBytes:media.reduce((n,x)=>n+(x.size||0),0),syncSuccess:rows('wecomArchiveSyncLogs').filter(x=>x.status==='success').length,syncFailed:rows('wecomArchiveSyncLogs').filter(x=>x.status==='failed').length});return true;
     }
     if(part==='logs'&&method==='GET'){

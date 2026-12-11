@@ -5,9 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#f5f7fb" />
   <title>OfficeHub · 办公自动化工作台</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="triggers.css" />
   <link rel="stylesheet" href="connection.css" />
@@ -53,7 +50,7 @@
   <div class="modal-backdrop" id="channel-modal"><section class="modal"><button class="modal-close" data-close-channel>×</button><div class="modal-icon wecom-logo">●</div><div class="section-kicker">OFFICIAL WEBHOOK</div><h2>连接企业微信群机器人</h2><p>在企业微信群中添加群机器人，复制官方 Webhook。先测试发送，确认群聊收到后再保存连接。</p><form id="channel-form"><label class="field-label">连接名称<input name="name" required maxlength="40" placeholder="例如：产品通知群机器人"></label><label class="field-label">机器人分组<select name="groupId" id="channel-group-select"><option value="">未分组</option></select></label><label class="field-label">机器人 Webhook<input name="webhook" required type="password" autocomplete="off" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"></label><div id="channel-test-result" class="security-note">Webhook 密钥会在服务端加密保存，不会返回到页面或日志。</div><div class="channel-form-actions"><button class="secondary-button" id="test-channel" type="button">发送测试消息</button><button class="primary-button form-submit" type="submit">保存连接</button></div></form></section></div>
   <script src="message.js?v=20261124-periods"></script>
   <link rel="stylesheet" href="workspace.css?v=20261126-dedup">
-  <script src="app.js?v=20261210-archive-view-v9.2"></script>
+  <script src="app.js?v=20261211-archive-reply-alerts-v12"></script>
   <script src="workspace.js?v=20261126-wps"></script>
   <script src="inspection-ui.js?v=20261126-dedup"></script>
   <script src="authentication.js?v=1"></script>
@@ -65,7 +62,7 @@
   <link rel="stylesheet" href="customer-ui.css?v=1">
   <script src="customer-ui.js?v=20261124-periods"></script>
   <link rel="stylesheet" href="navigation.css?v=1">
-  <script src="navigation.js?v=20261210-archive-view-v9.2"></script>
+  <script src="navigation.js?v=20261211-archive-reply-alerts-v12"></script>
   <link rel="stylesheet" href="wps-manager.css?v=20261126-diagnostics">
   <script src="wps-manager.js?v=20261126-search-scope"></script>
   <link rel="stylesheet" href="table-workflows.css?v=20261126-studio">
@@ -73,9 +70,11 @@
   <script src="table-workflows.js?v=20261126-studio"></script>
   <link rel="stylesheet" href="workspace-access.css?v=20261203">
   <script src="workspace-access.js?v=20261203"></script>
-  <link rel="stylesheet" href="archive.css?v=20261210-archive-view-v9.2">
-  <script src="archive-ui.js?v=20261210-archive-view-v9.2"></script>
-  <script src="archive-operations-ui.js?v=20261210-archive-view-v9.2"></script>
+  <link rel="stylesheet" href="archive.css?v=20261211-archive-reply-alerts-v12">
+  <script src="archive-ui.js?v=20261211-archive-reply-alerts-v12"></script>
+  <link rel="stylesheet" href="archive-reply.css?v=20261211-archive-reply-alerts-v12">
+  <script src="archive-reply-ui.js?v=20261211-archive-reply-alerts-v12"></script>
+  <script src="archive-operations-ui.js?v=20261211-archive-reply-alerts-v12"></script>
 </body>
 </html>
 <!-- OfficeHub frontend entry. -->

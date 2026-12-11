@@ -13,7 +13,7 @@ const port=()=>new Promise(resolve=>{const s=net.createServer();s.listen(0,'127.
  async function request(url,method='GET',payload,cookie){const response=await fetch(base+url,{method,headers:{...(cookie?{cookie}:{}),...(payload?{'content-type':'application/json'}:{})},body:payload?JSON.stringify(payload):undefined});let data;try{data=await response.json();}catch{data=await response.text().catch(()=>'');}return {status:response.status,data,cookie:response.headers.get('set-cookie')?.split(';')[0]};}
  try{
   let ready=false;for(let i=0;i<150;i++){try{if((await fetch(base+'/api/health')).ok){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,100));}assert(ready,'server startup failed: '+logs);
-  assert.equal((await request('/api/health')).data.archiveBuild.revision,'20261210-archive-view-v9.2');
+  assert.equal((await request('/api/health')).data.archiveBuild.revision,'20261211-archive-reply-alerts-v12');
   assert.equal((await request('/api/wecom-archive/access')).status,401);
   const registered=await request('/api/auth/register','POST',{email:'archive-admin@example.test',password:'123456'});assert.equal(registered.status,200);const cookie=registered.cookie;
   assert.equal((await request('/api/wecom-archive/access','GET',null,cookie)).data.scopes.config,true);
@@ -25,7 +25,7 @@ const port=()=>new Promise(resolve=>{const s=net.createServer();s.listen(0,'127.
   assert.equal((await request('/api/wecom-archive/sync','POST',{},cookie)).status,409);
   assert.equal((await request('/api/wecom-archive/messages','GET',null,cookie)).data.total,0);
   const asset=await fetch(base+'/archive-ui.js');assert.equal(asset.status,200);assert((await asset.text()).includes('renderArchivePage'));
-  const html=await (await fetch(base+'/')).text();assert(html.includes('archive-ui.js?v=20261210-archive-view-v9.2'));assert(html.includes('app.js?v=20261210-archive-view-v9.2'));assert(html.includes('navigation.js?v=20261210-archive-view-v9.2'));
+  const html=await (await fetch(base+'/')).text();assert(html.includes('archive-ui.js?v=20261211-archive-reply-alerts-v12'));assert(html.includes('app.js?v=20261211-archive-reply-alerts-v12'));assert(html.includes('navigation.js?v=20261211-archive-reply-alerts-v12'));
   const forbidden=await request('/api/wecom-archive/media/not-found','GET',null,cookie);assert.equal(forbidden.status,404);
   const viewer=await request('/api/auth/register','POST',{email:'archive-viewer@example.test',password:'123456'});assert.equal(viewer.status,200);
   const access=await request('/api/wecom-archive/access','GET',null,viewer.cookie);assert.equal(access.data.scopes.view,true);
