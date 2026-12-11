@@ -1,0 +1,49 @@
+{
+  "usage": "Only for optional server acceptance; never imported by production identity services",
+  "members": [
+    {
+      "userid": "155bd915037b0647eaf3bb8a9b885aa6",
+      "name": "莹莹高端设计",
+      "alias": "莹莹高端设计",
+      "department": [
+        13
+      ]
+    },
+    {
+      "userid": "18839",
+      "name": "小墨高端定制",
+      "alias": "小墨老师（李老师）",
+      "department": [
+        13
+      ]
+    },
+    {
+      "userid": "YuanChuangHui",
+      "name": "高端设计定制",
+      "alias": "高端设计服务",
+      "department": [
+        9,
+        12,
+        8,
+        6,
+        1
+      ]
+    },
+    {
+      "userid": "1",
+      "name": "李老师",
+      "alias": "1",
+      "department": [
+        12
+      ]
+    }
+  ],
+  "departments": {
+    "1": "墨海屋咨询中心",
+    "6": "墨海屋前端老师",
+    "8": "金牌设计师",
+    "9": "设计定制",
+    "12": "分析师",
+    "13": "金牌对接（对外）"
+  }
+}

@@ -1,0 +1,58 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const {Readable}=require('node:stream');
+const {defaults}=require('../backend/storage');
+const {create}=require('../backend/wecom-archive');
+
+(async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'officehub-local-archive-'));
+ const db={...defaults(),accounts:[{id:'admin',role:'superadmin'},{id:'viewer',role:'viewer'}],details:{}};
+ const encrypt=value=>Buffer.from(value).toString('base64'),decrypt=value=>Buffer.from(value,'base64').toString();
+ let workspace='default';const deps={db,save:async()=>{},encrypt,decrypt,dataDir:dir,context:{getStore:()=>workspace}};
+ const admin=db.accounts[0],viewer=db.accounts[1];let archive=create(deps);
+ const call=async(part,method='GET',payload={},actor=admin,request)=>{let response;const res={writeHead(code,headers){this.code=code;this.headers=headers;},end(value){this.body=value;}};const req=request||{method,headers:{host:'localhost'}};await archive.route(req,res,new URL('http://localhost/api/wecom-archive/'+part),actor,async()=>payload,(r,code,data)=>{response={code,data};});return response||res;};
+ try{
+  assert.equal((await call('config')).data.storageMode,'local');
+  assert.equal((await call('local/status')).data.sdkRequired,false);
+  const records=[{messageId:'a-1',conversation:'客户甲',sender:'员工甲',customer:'客户甲',time:'2026-12-08T10:00:00+08:00',content:'你好，订单已完成',type:'text'},{messageId:'a-2',conversation:'客户甲',sender:'客户甲',customer:'客户甲',time:'2026-12-08T11:00:00+08:00',content:'收到',type:'text'}];
+  assert.equal((await call('local/import','POST',{format:'json',content:JSON.stringify({messages:records})})).data.imported,2);
+  assert.equal(db.wecomArchiveMessages.length,0);
+  assert.equal((await call('local/import','POST',{format:'json',content:records})).data.duplicates,2);
+  const csv='会话,发送人,发送时间,内容\r\n内部群,员工乙,2026-12-08T12:00:00+08:00,"进度,已确认"';
+  assert.equal((await call('local/import','POST',{format:'csv',content:csv})).data.imported,1);
+  const embedded={messages:[{messageId:'a-3',conversation:'客户甲',sender:'员工甲',time:'2026-12-08T12:30:00+08:00',content:'图片说明',attachments:[{filename:'receipt.png',mime:'image/png',data:Buffer.from('embedded-image').toString('base64')}]}],contacts:[{id:'客户甲',name:'客户甲新名称'}]};
+  assert.equal((await call('local/import','POST',{format:'json',content:embedded})).data.attachments,1);
+  assert.equal((await call('messages?source=local&q=receipt.png')).data.total,1);
+  assert.equal((await call('contacts')).data[0].name,'客户甲新名称');
+  const withoutTime='会话,发送人,内容\n无时间会话,员工丙,这行无时间';
+  assert.equal((await call('local/import','POST',{format:'csv',content:withoutTime})).data.imported,1);
+  assert.equal((await call('local/import','POST',{format:'csv',content:withoutTime})).data.duplicates,1);
+  const found=(await call('messages?source=local&q='+encodeURIComponent('订单已完成'))).data;
+  assert.equal(found.total,1);assert.equal(found.items[0].source,'local');
+  assert.equal((await call('messages?source=wecom')).data.total,0);
+  assert.equal((await call('conversations')).data.length,3);
+  assert.equal((await call('contacts')).data.length,1);
+  const messageId=found.items[0].id;
+  const upload=Readable.from([Buffer.from('image-bytes')]);upload.method='POST';upload.headers={'content-length':'11',host:'localhost'};
+  const uploaded=await call('local/attachments?messageId='+messageId+'&filename=photo.png&mime=image%2Fpng','POST',{},admin,upload);
+  assert.equal(uploaded.code,201);assert.equal(uploaded.data.size,11);
+  const mediaId=uploaded.data.id;
+  assert.equal((await call('media/'+mediaId)).body.toString(),'image-bytes');
+  assert.equal((await call('messages?source=local&q='+encodeURIComponent('订单已完成'))).data.items[0].mediaIds[0],mediaId);
+  assert.equal((await call('messages?source=local&q='+encodeURIComponent('订单已完成'))).data.items[0].attachments[0].mime,'image/png');
+  assert.equal((await call('stats')).data.total,5);
+  await assert.rejects(()=>call('local/import','POST',{format:'csv',content:csv},viewer),{statusCode:403});
+  archive.close();archive=create(deps);
+  assert.equal((await call('messages?source=local')).data.total,5);
+  assert.equal((await call('media/'+mediaId)).body.toString(),'image-bytes');
+  workspace='other';assert.equal((await call('messages?source=local')).data.total,0);workspace='default';
+  await call('config','PUT',{textOnly:true});await assert.rejects(()=>call('media/'+mediaId),{statusCode:403});
+  const plan=(await call('cleanup/preview','POST',{mode:'media',types:['image']})).data;assert.equal(plan.media,2);
+  await call('cleanup/apply','POST',{mode:'media',types:['image'],confirm:'DELETE',expectedMessages:0,expectedAffectedMessages:2,expectedMedia:2});
+  assert.equal((await call('messages?source=local&q='+encodeURIComponent('订单已完成'))).data.items[0].mediaIds.length,0);
+  assert.equal((await call('local/status')).data.media,0);
+  console.log('PASS: 默认 SQLite 本地模式、JSON/CSV 导入去重、搜索、附件、重启、空间隔离与权限');
+ }finally{archive.close();fs.rmSync(dir,{recursive:true,force:true});}
+})().catch(error=>{console.error(error);process.exitCode=1;});

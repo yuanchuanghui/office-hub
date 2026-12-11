@@ -1,0 +1,11 @@
+-- V8 reuses the existing OfficeHub tables. Execute on the original database only.
+-- Policy fields: wecom_archive_config.payload retentionDays/retentionEnabled/capacity thresholds.
+-- Runtime: wecom_archive_sync_state.payload retention schedule, health and pending deletion journal.
+-- Explicit access modes: wecom_archive_permissions.payload.accessMode.
+-- Existing authorization without accessMode remains compatible; no implicit rights expansion.
+-- Daily capacity: original workspace details JSON, isolated by account and grants.
+-- Query acceleration: rebuildable per-workspace SQLite metadata under original DATA_DIR/archive-query.
+-- Read audit: append-only encrypted files under original DATA_DIR/archive-read-audit.
+-- Cleanup recovery intent: encrypted original rows under DATA_DIR/archive-retention-recovery.
+-- No ALTER, DELETE, UPDATE, DROP or data reset is required for V8.
+SELECT 'archive-ops-v8: existing tables retained, JSON fields migrate in application' AS migration_status;

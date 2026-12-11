@@ -604,6 +604,7 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
     if(!url.pathname.startsWith('/api/wecom-archive/'))return false;
     const part=url.pathname.slice('/api/wecom-archive/'.length).replace(/\/+$/,''),method=req.method;
     if(retention.isRunning()&&!['health','access','retention'].includes(part))throw fail('过期数据清理正在提交，请稍后重试',409);
+    if(part==='access'&&method==='GET'){reply(res,200,{scopes:grants(account),isSuperadmin:account?.role==='superadmin',textOnly:textOnly()});return true;}
     if(account&&allowed(account,'config'))await identities.migrate();
     if(part==='reply-alerts/policy'&&['GET','PUT'].includes(method)){
       if(method==='PUT'){requireScope(account,'config');const input=await body(req);if(Array.isArray(input.employeeIds)&&input.employeeIds.some(id=>!memberAllowed(account,id)))throw fail('无权选择该员工',403);reply(res,200,{policy:await replyAlerts.update(input,account)});}
@@ -660,7 +661,6 @@ function create({db,save,encrypt,decrypt,dataDir,context,sdkCall,readArchiveConf
       reply(res,200,identityJobView(log));return true;
     }
     if(['identity-sync','identity-sync-status'].includes(part))throw fail('请求方法错误：提交同步使用 POST，读取进度使用 GET',405);
-    if(part==='access'&&method==='GET'){reply(res,200,{scopes:grants(account),isSuperadmin:account?.role==='superadmin',textOnly:textOnly()});return true;}
     if(part==='local/status'&&method==='GET'){requireScope(account,'view');reply(res,200,{mode:storageMode(),messages:local.messages().length,conversations:local.conversations().length,contacts:local.contacts().length,media:local.media().length,sdkRequired:false});return true;}
     if(part==='local/import'&&method==='POST'){
       requireScope(account,'config');const d=await body(req);

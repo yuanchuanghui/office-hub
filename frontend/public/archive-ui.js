@@ -12,7 +12,7 @@ async function loadArchiveAccess(){
   if(archiveCache.access&&JSON.stringify(archiveCache.access)!==JSON.stringify(access)){archiveClearPageViews();archiveInvalidateReads();archiveConversationWrites.clear();}archiveCache.access=access;archiveAccessRetryAt=0;window.setArchiveAccess?.(access);
  }catch(error){if(generation!==archiveAccessGeneration||key!==archiveAccessIdentity())return;
   archiveAccessRetryAt=Date.now()+30000;
-  if(error.statusCode===401||error.statusCode===403){archiveCache.access=null;window.setArchiveAccess?.(null);}
+  if(error.statusCode===401||error.statusCode===403){archiveCache.access=null;window.setArchiveAccess?.(null,{resolved:true});}
   // A network/server failure does not revoke the last confirmed permission.
  }})();archiveAccessRequest=request;
  try{await request;}finally{if(archiveAccessRequest===request)archiveAccessRequest=null;}
@@ -20,6 +20,8 @@ async function loadArchiveAccess(){
 const archiveRefresh=refresh;
 refresh=async function(){await archiveRefresh();if(currentUser&&!currentPage.startsWith('archive-'))await loadArchiveAccess();};
 const archiveAuthMe=setInterval(()=>{const key=resetArchiveAccessIdentity();if(key&&!archiveCache.access&&Date.now()>=archiveAccessRetryAt)loadArchiveAccess();},500);
+// Begin permission discovery as soon as login resolves, alongside the other menus.
+if(typeof updateAccount==='function'){const previousUpdateAccount=updateAccount;updateAccount=function(...args){const result=previousUpdateAccount.apply(this,args);if(currentUser)void loadArchiveAccess();return result;};}
 // Poll data without replacing the mounted page, forms, media or reading position.
 let archiveBackgroundRefresh=null;
 async function refreshArchivePage(){
@@ -679,7 +681,7 @@ async function archiveChat(body,name){const request=archiveCache.openRequest?.id
  body.archiveOpenRequest=options=>{scopeControl.value='all';scopeControl.onchange();const select=side.querySelector('#archive-member');if(options.member&&!members.some(member=>member.id===options.member)){const option=document.createElement('option');option.value=options.member;option.textContent=options.member;select.append(option);}select.value=options.member||'';for(const key of ['from','to','source']){const input=body.querySelector('#archive-'+key);if(input)input.value=options[key]||'';}renderConversations();if(options.conversation){if(!conv.some(c=>c.id===options.conversation)){const placeholder={id:options.conversation,memberId:options.member||null,name:'当前会话',messageCount:0};conv.push(placeholder);if(filtered!==conv)filtered.push(placeholder);void archiveRead('/wecom-archive/conversations?conversation='+encodeURIComponent(options.conversation),{stale:true}).then(rows=>{if(rows[0]){Object.assign(placeholder,rows[0]);renderConversations(false);}}).catch(()=>{});}void show(options.conversation,options.around||'');}};
  if(request.conversation||request.member)body.archiveOpenRequest(request);else{for(const key of ['from','to','source'])if(request[key]&&body.querySelector('#archive-'+key))body.querySelector('#archive-'+key).value=request[key];renderConversations();if(filtered.length===1)void show(filtered[0].id);}
 }
-const ARCHIVE_PROTOCOL_REVISION='20261211-archive-reply-alerts-v12';
+const ARCHIVE_PROTOCOL_REVISION='20261211-archive-sidebar-v12.1';
 function archiveMemberLabel(member){return member.name&&member.name!=='待识别员工'?member.name:'姓名未识别 · '+(member.id||'原始ID缺失');}
 function archiveMemberAuthorization(member){return member.authorizationLabel||(member.enabled?'已记录授权，等待重新核实':'存档授权尚未核实');}
 function archiveMemberIdentity(member){return member.identityLabel||(member.name&&member.name!=='待识别员工'?'姓名已识别':'姓名尚未识别');}
